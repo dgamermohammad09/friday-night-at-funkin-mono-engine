@@ -1,0 +1,137 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "FNF Mono Engine",
+  "repo": "dgamermohammad09/friday-night-at-funkin-mono-engine",
+  "start": {
+    "program": ["FNF_MonoGame.exe", "FNF_DesktopGL"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "json",
+      "file": [{ "path": "{install}/save_data.json" }]
+    }
+  ],
+  "groups": [
+    { "id": "Display" },
+    { "id": "Gameplay" }
+  ],
+  "settings": [
+    {
+      "id": "window",
+      "label": "Window Mode",
+      "group": "Display",
+      "help": "Full screen fills the screen without a border. Alt+Enter switches while you play.",
+      "choices": [
+        { "label": "Full screen", "set": { "LaunchFullscreen": "true", "WindowPrefsVersion": "1" } },
+        { "label": "Window", "set": { "LaunchFullscreen": "false", "WindowPrefsVersion": "1" } }
+      ],
+      "defaults": { "LaunchFullscreen": "true", "WindowPrefsVersion": "1" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Display",
+      "help": "Waits for the screen's refresh. Turn it off if notes feel late.",
+      "choices": [
+        { "label": "On", "set": { "VSync": "true" } },
+        { "label": "Off", "set": { "VSync": "false" } }
+      ],
+      "defaults": { "VSync": "true" }
+    },
+    {
+      "id": "fps",
+      "label": "Frame Rate",
+      "group": "Display",
+      "help": "60 is the original game's rate. Song timing stays the same at any rate.",
+      "choices": [
+        { "label": "60 FPS", "set": { "FramerateCap": "60" } },
+        { "label": "120 FPS", "set": { "FramerateCap": "120" } },
+        { "label": "144 FPS", "set": { "FramerateCap": "144" } },
+        { "label": "240 FPS", "set": { "FramerateCap": "240" } },
+        { "label": "Unlimited", "set": { "FramerateCap": "0" } }
+      ],
+      "defaults": { "FramerateCap": "60" }
+    },
+    {
+      "id": "fpscounter",
+      "label": "FPS Counter",
+      "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "FPSCounter": "false" } },
+        { "label": "On", "set": { "FPSCounter": "true" } }
+      ],
+      "defaults": { "FPSCounter": "false" }
+    },
+    {
+      "id": "downscroll",
+      "label": "Downscroll",
+      "group": "Gameplay",
+      "help": "Notes come down from the top instead of going up.",
+      "choices": [
+        { "label": "Off", "set": { "Downscroll": "false" } },
+        { "label": "On", "set": { "Downscroll": "true" } }
+      ],
+      "defaults": { "Downscroll": "false" }
+    },
+    {
+      "id": "middlescroll",
+      "label": "Middlescroll",
+      "group": "Gameplay",
+      "help": "Your notes in the middle of the screen.",
+      "choices": [
+        { "label": "Off", "set": { "Middlescroll": "false" } },
+        { "label": "On", "set": { "Middlescroll": "true" } }
+      ],
+      "defaults": { "Middlescroll": "false" }
+    },
+    {
+      "id": "ghost",
+      "label": "Ghost Tapping",
+      "group": "Gameplay",
+      "help": "Pressing a key with no note to hit doesn't count as a miss.",
+      "choices": [
+        { "label": "On", "set": { "GhostTapping": "true" } },
+        { "label": "Off", "set": { "GhostTapping": "false" } }
+      ],
+      "defaults": { "GhostTapping": "true" }
+    },
+    {
+      "id": "flashing",
+      "label": "Flashing Lights",
+      "group": "Gameplay",
+      "help": "Turn off if flashing lights bother you.",
+      "choices": [
+        { "label": "On", "set": { "FlashingLights": "true" } },
+        { "label": "Off", "set": { "FlashingLights": "false" } }
+      ],
+      "defaults": { "FlashingLights": "true" }
+    },
+    {
+      "id": "vibration",
+      "label": "Controller Vibration",
+      "group": "Gameplay",
+      "choices": [
+        { "label": "On", "set": { "ControllerVibration": "true" } },
+        { "label": "Off", "set": { "ControllerVibration": "false" } }
+      ],
+      "defaults": { "ControllerVibration": "true" }
+    }
+  ],
+  "saves": [
+    "{install}/save_data.json",
+    "{config}/PsychEngine"
+  ],
+  "folders": {
+    "saves": [{ "path": "{install}" }],
+    "logs": [{ "path": "{install}" }],
+    "mods": [{ "path": "{install}/mods" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Mods Folder", "help": "Put Psych Engine and V-Slice mods here.", "open": "mods" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d11": "10_0" } }
+  }
+}
