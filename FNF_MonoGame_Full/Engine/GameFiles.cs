@@ -147,7 +147,7 @@ public static class GameFiles
                 string tmp = dir + ".tmp";
                 if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
                 Directory.CreateDirectory(tmp);
-                using (var a = SharpCompress.Archives.ArchiveFactory.Open(archive))
+                using (var a = SharpCompress.Archives.ArchiveFactory.OpenArchive(archive))
                     foreach (var e in a.Entries)
                         if (!e.IsDirectory)
                             SharpCompress.Archives.IArchiveEntryExtensions.WriteToDirectory(e, tmp, new SharpCompress.Common.ExtractionOptions { ExtractFullPath = true, Overwrite = true });

@@ -412,7 +412,7 @@ public static class GameBanana
     private static void Repack(string src, string dstZip, Job job)
     {
         if (ExternalDownloads.SniffExt(ReadHead(src), 512) is ".tgz" or ".tar") { RepackStream(src, dstZip, job); return; }
-        using var archive = SharpCompress.Archives.ArchiveFactory.Open(src);
+        using var archive = SharpCompress.Archives.ArchiveFactory.OpenArchive(src);
         var entries = archive.Entries.Where(e => !e.IsDirectory).ToList();
         long total = Math.Max(1, entries.Sum(e => e.Size)), done = 0;
         using var outZip = ZipFile.Open(dstZip, ZipArchiveMode.Create);
@@ -441,7 +441,7 @@ public static class GameBanana
     private static void RepackStream(string src, string dstZip, Job job)
     {
         using var fs = global::FNF_MonoGame.Engine.FsCI.OpenRead(src);
-        using var reader = SharpCompress.Readers.ReaderFactory.Open(fs);
+        using var reader = SharpCompress.Readers.ReaderFactory.OpenReader(fs);
         using var outZip = ZipFile.Open(dstZip, ZipArchiveMode.Create);
         long total = Math.Max(1, fs.Length);
         while (reader.MoveToNextEntry())
