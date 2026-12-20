@@ -416,17 +416,35 @@ public static class GameBanana
         var entries = archive.Entries.Where(e => !e.IsDirectory).ToList();
         long total = Math.Max(1, entries.Sum(e => e.Size)), done = 0;
         using var outZip = ZipFile.Open(dstZip, ZipArchiveMode.Create);
-        using var reader = archive.ExtractAllEntries();   // solid 7z: sequential is far faster than random access
-        while (reader.MoveToNextEntry())
+        string kind = Path.GetExtension(src).TrimStart('.').ToUpperInvariant();
+        // SharpCompress >= 0.48: ExtractAllEntries only works on solid / 7z archives (solid 7z: sequential is far faster
+        // than random access); plain RAR/ZIP entries are read one by one.
+        if (archive.IsSolid || archive.Type == SharpCompress.Common.ArchiveType.SevenZip)
+        {
+            using var reader = archive.ExtractAllEntries();
+            while (reader.MoveToNextEntry())
+            {
+                job.Cancel.Token.ThrowIfCancellationRequested();
+                var e = reader.Entry;
+                if (e.IsDirectory || string.IsNullOrEmpty(e.Key)) continue;
+                var ze = outZip.CreateEntry(e.Key.Replace('\\', '/'), CompressionLevel.NoCompression);
+                using (var os = ze.Open()) reader.WriteEntryTo(os);
+                done += e.Size;
+                job.Progress = done / (float)total;
+                job.Status = $"Unpacking {kind}  {(int)(job.Progress * 100)}%";
+            }
+            return;
+        }
+        foreach (var e in entries)
         {
             job.Cancel.Token.ThrowIfCancellationRequested();
-            var e = reader.Entry;
-            if (e.IsDirectory || string.IsNullOrEmpty(e.Key)) continue;
+            if (string.IsNullOrEmpty(e.Key)) continue;
             var ze = outZip.CreateEntry(e.Key.Replace('\\', '/'), CompressionLevel.NoCompression);
-            using (var os = ze.Open()) reader.WriteEntryTo(os);
+            using (var es = e.OpenEntryStream())
+            using (var os = ze.Open()) es.CopyTo(os);
             done += e.Size;
             job.Progress = done / (float)total;
-            job.Status = $"Unpacking {Path.GetExtension(src).TrimStart('.').ToUpperInvariant()}  {(int)(job.Progress * 100)}%";
+            job.Status = $"Unpacking {kind}  {(int)(job.Progress * 100)}%";
         }
     }
 
