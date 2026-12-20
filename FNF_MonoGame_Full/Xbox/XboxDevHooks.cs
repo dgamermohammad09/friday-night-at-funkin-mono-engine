@@ -73,6 +73,7 @@ public static class XboxDevHooks
         switch (Environment.GetEnvironmentVariable("FNF_START_SCENE"))
         {
             case "mainmenu": return new Scenes.MainMenuScene();
+            case "gamefiles": return new Scenes.GameFilesScene();
             case "options": return new Scenes.OptionsScene();
             case "story": return new Scenes.StoryModeScene();
             case "mods": return new Scenes.ModsScene();

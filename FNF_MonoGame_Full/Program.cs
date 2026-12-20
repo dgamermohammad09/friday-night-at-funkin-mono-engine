@@ -50,8 +50,12 @@ public static class Program
             return;
         }
 
-        using var game = new FNFGame();
-        game.Run();
+        using (var game = new FNFGame())
+        {
+            game.Run();
+            Console.WriteLine($"[EXIT] Run() returned {DateTime.Now:HH:mm:ss.fff}");
+        }
+        Console.WriteLine($"[EXIT] game disposed {DateTime.Now:HH:mm:ss.fff}");
     }
 
     /// <summary>The game data folder must sit next to the executable. A missing/partial Content
@@ -59,6 +63,7 @@ public static class Program
     private static bool ContentPresent(out string msg)
     {
         string root = Path.Combine(AppContext.BaseDirectory, "Content");
+        if (global::FNF_MonoGame.Engine.GameFiles.IsEngineOnly) { msg = null; return true; }   // engine-only build: GAME FILES screen installs them
         string[] need = { Path.Combine("data", "characters"), "fonts", "images", "music" };
         string missing = null;
         foreach (var n in need)

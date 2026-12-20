@@ -55,10 +55,6 @@ public class ContentDownloader
     /// Check if content needs to be downloaded.
     /// Returns true if Content folder is missing or version doesn't match.
     /// </summary>
-    /// <summary>Progress hook for <see cref="StoreContentInstaller"/>.</summary>
-    internal void SetProgress(string status, float progress) { Status = status; Progress = progress; }
-
-    private StoreContentInstaller _store;
 
     /// <summary>Store first start: the player pressed AGREE AND DOWNLOAD once (LocalState\store_agreement.txt), so a retry
     /// after a failed download or the next launch does not ask again.</summary>
@@ -73,13 +69,12 @@ public class ContentDownloader
 
     public bool NeedsDownload()
     {
-        // Public Store build: FNF game data is installed on first start from the official GitHub.
-        if (StoreContentInstaller.IsStoreBuild)
+        // Public Store build: the GAME FILES screen (Scenes/GameFilesScene.cs, Engine/GameFiles.cs) installs the FNF game
+        // files after loading, like the engine-only PC build.
+        if (FNF_MonoGame.Engine.GameFiles.IsEngineOnly)
         {
-            _store ??= new StoreContentInstaller(this, _localStatePath);
-            bool need = !_store.Installed();
-            Console.WriteLine($"[STORE] store build {_store.Version}: game data {(need ? "missing -> install" : "installed")}");
-            return need;
+            Console.WriteLine($"[STORE] store build {FNF_MonoGame.Engine.GameFiles.ManifestVersion}: game files {(FNF_MonoGame.Engine.GameFiles.NeedsSetup ? "missing -> GAME FILES screen" : "installed")}");
+            return false;
         }
         // A content.zip / mods.zip uploaded into LocalState (Device Portal > File explorer) is imported first.
         if (File.Exists(LocalContentZip) || File.Exists(LocalModsZip)) return true;
@@ -148,29 +143,6 @@ public class ContentDownloader
     {
         string zipPath = Path.Combine(_localStatePath, "content_download.zip");
 
-        if (_store != null)
-        {
-            HasError = false; ErrorMessage = null; IsComplete = false;
-            // keep downloading when the window is minimized / the player goes to Home (otherwise the app is suspended)
-            var keepRunning = new Windows.ApplicationModel.ExtendedExecution.ExtendedExecutionSession
-            {
-                Reason = Windows.ApplicationModel.ExtendedExecution.ExtendedExecutionReason.Unspecified,
-                Description = "Downloading game data"
-            };
-            keepRunning.Revoked += (_, e) => Console.WriteLine("[STORE] background download revoked: " + e.Reason);
-            try { Console.WriteLine("[STORE] background download: " + await keepRunning.RequestExtensionAsync()); }
-            catch (Exception ex) { Console.WriteLine("[STORE] background download request failed: " + ex.Message); }
-            try { await _store.InstallAsync(); IsComplete = true; }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[STORE] install failed: " + ex);
-                SetError((ex is HttpRequestException || ex is TaskCanceledException || ex is IOException
-                    ? "Could not download the game data.\nCheck your internet connection.\n\n" : "Installing the game data failed.\n\n")
-                    + ex.GetType().Name + ": " + ex.Message);
-            }
-            finally { keepRunning.Dispose(); }
-            return;
-        }
         try
         {
             // Hand-uploaded zips (LocalState\content.zip -> Content, LocalState\mods.zip -> mods) need no internet.

@@ -109,7 +109,7 @@ public partial class PlayScene
             if (type == "sprite")
             {
                 string resolved = Assets.ResolvePath($"images/{image}.png");
-                if (resolved != null) { try { spr.Texture = Texture2D.FromFile(Game.GraphicsDevice, global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); } catch (Exception e) { Console.WriteLine($"[PSYCH] stage object {image}: {e.Message}"); } }
+                if (resolved != null) { try { spr.Texture = FNF_MonoGame.Engine.PsychEngine.LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); } catch (Exception e) { Console.WriteLine($"[PSYCH] stage object {image}: {e.Message}"); } }
                 else Console.WriteLine($"[PSYCH] stage object image not found: images/{image}.png");
             }
             else

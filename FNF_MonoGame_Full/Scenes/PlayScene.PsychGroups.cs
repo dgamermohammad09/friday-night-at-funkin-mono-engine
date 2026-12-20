@@ -27,7 +27,7 @@ public partial class PlayScene
         {
             var m = PsychMembers;
             if (m.Contains(o)) return null;
-            if (index < 0) m.Add(o); else PsychInsert(m, index, o);
+            if (index < 0) PsychFlxAdd(m, o); else PsychInsert(m, index, o);
             PsychOrderApply();
             return null;
         }
@@ -87,8 +87,13 @@ public partial class PlayScene
     /// the first animation added starts playing (LuaUtils.addAnimByIndices: obj.animation.curAnim == null).</summary>
     internal bool PsychAddAnimationFrames(string obj, string name, int[] frames, float fps, bool loop)
     {
-        if (ResolvePsychObject(obj) is not StaticStageProp prop || prop.Sheet == null || frames == null) return false;
-        var all = new List<FNF_MonoGame.Engine.SpriteFrame>(prop.Sheet.Frames.Values);
+        return ResolvePsychObject(obj) is StaticStageProp prop && PsychAddAnimationFrames(prop, name, frames, fps, loop);
+    }
+    internal static bool PsychAddAnimationFrames(StaticStageProp prop, string name, int[] frames, float fps, bool loop)
+    {
+        if (prop == null || (prop.Sheet == null && prop.PsychGridFrames == null) || frames == null) return false;
+        var all = prop.Sheet != null ? new List<FNF_MonoGame.Engine.SpriteFrame>(prop.Sheet.Frames.Values)
+            : prop.PsychGridFrames.ConvertAll(r => new FNF_MonoGame.Engine.SpriteFrame { SourceRect = r, FrameWidth = r.Width, FrameHeight = r.Height }); // loadGraphic grid cells
         prop.Animations ??= new Dictionary<string, FNF_MonoGame.Engine.PsychEngine.ModchartAnimation>(StringComparer.OrdinalIgnoreCase);
         var anim = new FNF_MonoGame.Engine.PsychEngine.ModchartAnimation { Name = name, Prefix = null, Indices = frames, Framerate = (int)Math.Round(fps), Loop = loop };
         foreach (int i in frames)

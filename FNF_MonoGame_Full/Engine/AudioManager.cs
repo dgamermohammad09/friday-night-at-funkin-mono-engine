@@ -964,6 +964,20 @@ public class AudioManager : IDisposable
     private readonly Dictionary<string, double> _lengthCache = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
     public void BeginPrepare() { PrepareOnly = true; _prepFound[0] = _prepFound[1] = _prepFound[2] = false; }
+    /// <summary>PrepareOnly readers are opened on a worker thread (game over confirm pre-opens the retried song's tracks
+    /// during the 2 s fade); they are collected on first use.</summary>
+    public bool PrepareInBackground;
+    private readonly Dictionary<string, System.Threading.Tasks.Task<WaveStream>> _preopening = new Dictionary<string, System.Threading.Tasks.Task<WaveStream>>(StringComparer.OrdinalIgnoreCase);
+    private void CollectPreopening()
+    {
+        if (_preopening.Count == 0) return;
+        foreach (var kv in _preopening)
+        {
+            try { var r = kv.Value.Result; if (r != null) { _preopened[kv.Key] = r; try { _lengthCache[kv.Key] = r.TotalTime.TotalSeconds; } catch { } } }
+            catch (Exception e) { Console.WriteLine($"[PRELOAD] background audio failed {kv.Key}: {e.InnerException?.Message ?? e.Message}"); }
+        }
+        _preopening.Clear();
+    }
     public void EndPrepare() { PrepareOnly = false; }
 
     private void PrepareReader(string path, int kind)
@@ -978,7 +992,15 @@ public class AudioManager : IDisposable
         }
         if (oggPath == null || !global::FNF_MonoGame.Engine.FsCI.FileExists(oggPath)) return;
         _prepFound[kind] = true;
-        if (_preopened.ContainsKey(oggPath)) return;
+        if (!PrepareInBackground) CollectPreopening();
+        if (_preopened.ContainsKey(oggPath) || _preopening.ContainsKey(oggPath)) return;
+        if (PrepareInBackground)
+        {
+            string bg = oggPath;
+            _preopening[bg] = System.Threading.Tasks.Task.Run(() => { var rr = CreateWaveReaderRaw(bg); try { var _ = rr.TotalTime; rr.Position = 0; } catch { } return rr; });
+            Console.WriteLine($"[PRELOAD] audio reader opening in background: {bg}");
+            return;
+        }
         try
         {
             var r = CreateWaveReaderRaw(oggPath);
@@ -992,12 +1014,14 @@ public class AudioManager : IDisposable
     /// <summary>Dispose readers that were preloaded but never played (song left before it started).</summary>
     public void ClearPrepared()
     {
+        CollectPreopening();
         foreach (var r in _preopened.Values) { try { r.Dispose(); } catch { } }
         _preopened.Clear();
     }
 
     private WaveStream CreateWaveReader(string filePath)
     {
+        CollectPreopening();
         if (_preopened.TryGetValue(filePath, out var pre)) { _preopened.Remove(filePath); return pre; }
         return CreateWaveReaderRaw(filePath);
     }
@@ -1138,7 +1162,43 @@ public class AudioManager : IDisposable
     {
         if (!_sounds.ContainsKey(name))
         {
+            if (AsyncPreloadDepth > 0) { StartSoundDecode(name); return; }
             LoadSoundFromFile(name);
+        }
+    }
+
+    /// <summary>While &gt; 0, PreloadSound only starts a worker-thread PCM decode of the resolved file; the next load of
+    /// the same key (the normal PreloadSound later in the song load) takes the decoded PCM instead of decoding on the
+    /// main thread. Same file, same decoder, same SoundEffect.</summary>
+    public int AsyncPreloadDepth;
+    private readonly Dictionary<string, System.Threading.Tasks.Task<(byte[] Pcm, int Rate, int Channels)>> _pendingDecodes = new();
+    private void StartSoundDecode(string name)
+    {
+        if (_pendingDecodes.ContainsKey(name)) return;
+        string fullPath = ResolveSoundFile(name);
+        if (fullPath == null) return;
+        _pendingDecodes[name] = System.Threading.Tasks.Task.Run(() => DecodePcm(fullPath));
+    }
+    private static (byte[] Pcm, int Rate, int Channels) DecodePcm(string fullPath)
+    {
+        WaveStream reader;
+        if (fullPath.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase))
+            reader = new VorbisWaveReader(fullPath);
+        else
+#if FNF_CROSSPLATFORM
+            reader = new WaveFileReader(fullPath);
+#else
+            reader = new AudioFileReader(fullPath);
+#endif
+        using (reader)
+        {
+            var pcmProvider = new SampleToWaveProvider16(reader.ToSampleProvider());
+            using var ms = new MemoryStream();
+            byte[] buffer = new byte[4096];
+            int bytesRead;
+            while ((bytesRead = pcmProvider.Read(buffer, 0, buffer.Length)) > 0)
+                ms.Write(buffer, 0, bytesRead);
+            return (ms.ToArray(), reader.WaveFormat.SampleRate, reader.WaveFormat.Channels);
         }
     }
     
@@ -1174,8 +1234,38 @@ public class AudioManager : IDisposable
         cacheKey ??= path;
         if (_sounds.TryGetValue(cacheKey, out var cached))
             return cached;
+        if (cacheKey == path && _pendingDecodes.Remove(path, out var pending))
+        {
+            try
+            {
+                var (pcm, rate, ch) = pending.Result;
+                var psfx = new SoundEffect(pcm, rate, ch == 1 ? AudioChannels.Mono : AudioChannels.Stereo);
+                _sounds[cacheKey] = psfx;
+                return psfx;
+            }
+            catch (Exception ex) { Console.WriteLine($"[SND] async decode of {path} failed ({ex.InnerException?.Message ?? ex.Message}); loading again"); }
+        }
         if (FrameLog.Enabled) FrameLog.Event("snd " + path, 0);
-        
+        string fullPath = ResolveSoundFile(path);
+        if (fullPath == null)
+            return null;
+        try
+        {
+            var (pcmData, rate2, ch2) = DecodePcm(fullPath);
+            var sfx = new SoundEffect(pcmData, rate2, ch2 == 1 ? AudioChannels.Mono : AudioChannels.Stereo);
+            _sounds[cacheKey] = sfx;
+            return sfx;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading sound {path}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Content file for a sound name (mods, Content, sounds/, extra roots); null when missing.</summary>
+    private string ResolveSoundFile(string path)
+    {
         string contentPath = System.IO.Path.Combine(FNF_MonoGame.Engine.AssetManager.ContentRoot);
         string fullPath = null;
         if (FNF_MonoGame.Engine.VSliceMods.Any) { fullPath = FNF_MonoGame.Engine.VSliceMods.Resolve(path.EndsWith(".ogg") ? path : path + ".ogg") ?? FNF_MonoGame.Engine.VSliceMods.Resolve("sounds/" + path + ".ogg"); }
@@ -1214,50 +1304,7 @@ public class AudioManager : IDisposable
             }
         }
         
-        if (fullPath == null)
-            return null;
-        
-        try
-        {
-            // Use NAudio to decode audio to PCM
-            // VorbisWaveReader handles .ogg, AudioFileReader handles .wav
-            WaveStream reader;
-            if (fullPath.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase))
-                reader = new VorbisWaveReader(fullPath);
-            else
-#if FNF_CROSSPLATFORM
-                reader = new WaveFileReader(fullPath);
-#else
-                reader = new AudioFileReader(fullPath);
-#endif
-            
-            using (reader)
-            {
-                var sampleProvider = reader.ToSampleProvider();
-                var pcmProvider = new SampleToWaveProvider16(sampleProvider);
-                
-                // Read all PCM data
-                using var ms = new MemoryStream();
-                byte[] buffer = new byte[4096];
-                int bytesRead;
-                while ((bytesRead = pcmProvider.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    ms.Write(buffer, 0, bytesRead);
-                }
-                
-                byte[] pcmData = ms.ToArray();
-                var sfx = new SoundEffect(pcmData, reader.WaveFormat.SampleRate, 
-                    reader.WaveFormat.Channels == 1 ? AudioChannels.Mono : AudioChannels.Stereo);
-                
-                _sounds[cacheKey] = sfx;
-                return sfx;
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error loading sound {path}: {ex.Message}");
-            return null;
-        }
+        return fullPath;
     }
     
     // ---- Practice: playback rate (speed + pitch, XAudio2 frequency ratio) and in-song seek ----

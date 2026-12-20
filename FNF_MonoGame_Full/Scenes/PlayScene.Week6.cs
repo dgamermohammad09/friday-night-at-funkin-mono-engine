@@ -60,9 +60,12 @@ public partial class PlayScene
         public Action<string> OnFinish;
         public bool FloorPos; // pixelPerfectPosition
 
+        /// <summary>Atlases preloaded with the song (W6PreloadConversation): the original's level asset preload has them
+        /// cached, so startConversation does not stall (the port loaded them on the first dialogue frame: ~0.7 s freeze).</summary>
+        public static readonly Dictionary<string, SpriteSheet> Pre = new(StringComparer.OrdinalIgnoreCase);
         public static W6Sprite Load(Game game, string path)
         {
-            var sheet = SpriteSheet.Load(game, path);
+            if (!Pre.TryGetValue(path, out var sheet)) sheet = SpriteSheet.Load(game, path);
             if (sheet == null || sheet.Texture == null) { Console.WriteLine($"[W6] missing atlas {path}"); return null; }
             var s = new W6Sprite { Sheet = sheet, Tex = sheet.Texture };
             var f0 = sheet.Frames.Values.FirstOrDefault();
@@ -452,6 +455,34 @@ public partial class PlayScene
     }
 
     private W6Conversation _w6Conv;
+
+    /// <summary>Load a conversation's box / speaker atlases, text font and music with the song (no stall when it starts).</summary>
+    private void W6PreloadConversation(string id)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            W6Sprite.Pre.Clear();
+            var c = W6LoadConversation(id);
+            if (c == null) return;
+            foreach (var e in c.Data)
+            {
+                foreach (var (dir, bid) in new[] { ("boxes", e.Box), ("speakers", e.Speaker) })
+                {
+                    if (string.IsNullOrEmpty(bid)) continue;
+                    var j = W6Json($"data/dialogue/{dir}/{bid}.json");
+                    string asset = (string)j?["assetPath"];
+                    if (string.IsNullOrEmpty(asset)) continue;
+                    string path = "week6/images/" + asset;
+                    if (!W6Sprite.Pre.ContainsKey(path) && SpriteSheet.Load(Game, path) is SpriteSheet sh && sh.Texture != null) W6Sprite.Pre[path] = sh;
+                    if (dir == "boxes" && j["text"]?["size"] != null) W6Font((int)j["text"]["size"]);
+                }
+            }
+            if (!string.IsNullOrEmpty(c.MusicAsset)) Audio.CreateSoundInstance($"week6/music/{c.MusicAsset}.ogg")?.Dispose();
+        }
+        catch (Exception ex) { Console.WriteLine($"[W6] preload {id}: {ex.Message}"); }
+        Console.WriteLine($"[W6] preloaded conversation {id}: {W6Sprite.Pre.Count} atlases in {sw.ElapsedMilliseconds} ms");
+    }
 
     private W6Conversation W6LoadConversation(string id)
     {
@@ -895,13 +926,13 @@ public partial class PlayScene
         Console.WriteLine($"[W6] cutscene song={_w6SongId} variation={_w6Variation} story={_w6Story} pico={picoScript}");
         switch (_w6SongId)
         {
-            case "senpai": W6SenpaiTransition(picoScript ? "senpai-pico" : "senpai"); break;
+            case "senpai": W6PreloadConversation(picoScript ? "senpai-pico" : "senpai"); W6SenpaiTransition(picoScript ? "senpai-pico" : "senpai"); break;
             case "roses":
                 // FunkinSound.playOnce(Paths.sound('ANGRY_TEXT_BOX'), 1.0); startConversation(naughtyness ? 'roses' : 'roses-censored')
                 Audio.PlaySound("sounds/ANGRY_TEXT_BOX.ogg", 1f);
-                _w6PendingConversation = picoScript ? "roses-pico" : "roses";
+                _w6PendingConversation = picoScript ? "roses-pico" : "roses"; W6PreloadConversation(_w6PendingConversation);
                 break;
-            case "thorns": W6ThornsCutscene(); break;
+            case "thorns": W6PreloadConversation("thorns"); W6ThornsCutscene(); break;
         }
         return true;
     }
@@ -1206,7 +1237,9 @@ public partial class PlayScene
     {
         // ABotVis (normal AND pixel A-Bot: nene*.hxc all create ABotVis + initAnalyzer on song start)
         _w6VizPcm = null; System.Array.Clear(_w6VizLast, 0, _w6VizLast.Length);
-        if (string.IsNullOrEmpty(instPath) || !HasAbotViz()) return;
+        if (!_psychVizForce) { _w6VizInstPath = instPath; _psychVizRequested = false; }
+        if (string.IsNullOrEmpty(instPath) || (!HasAbotViz() && !_psychVizForce)) return;
+        _psychVizForce = false;
         string full = Assets.ResolvePath(instPath) ?? Assets.ResolvePath(instPath + ".ogg");
         if (full == null || !global::FNF_MonoGame.Engine.FsCI.FileExists(full)) { Console.WriteLine($"[W6] viz: inst not found {instPath}"); return; }
         System.Threading.Tasks.Task.Run(() =>

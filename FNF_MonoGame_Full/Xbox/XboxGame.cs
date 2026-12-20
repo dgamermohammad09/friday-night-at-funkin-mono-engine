@@ -364,6 +364,7 @@ public class XboxGame : Game
 
         Audio?.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
         Scenes?.Update(gameTime);
+        FNF_MonoGame.Scenes.DownloadToasts.Update((float)gameTime.ElapsedGameTime.TotalSeconds, Scenes?.CurrentScene, Input, new Vector2(-1, -1));   // background mod downloads
         base.Update(gameTime);
     }
 
@@ -381,6 +382,7 @@ public class XboxGame : Game
         GraphicsDevice.SetRenderTarget(sceneTarget);
         GraphicsDevice.Clear(Color.Black);
         Scenes?.Draw(SpriteBatch);
+        FNF_MonoGame.Scenes.DownloadToasts.Draw(SpriteBatch, Scenes?.CurrentScene);   // background mod download cards (every scene)
         Engine.FpsCounter.Draw(SpriteBatch, Matrix.CreateScale(sceneTarget.Width / 1280f));
         DrawMemoryNotice(sceneTarget, (float)gameTime.ElapsedGameTime.TotalSeconds);   // Options > FPS Counter (Xbox: always 60 Hz VSync)
 

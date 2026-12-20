@@ -295,7 +295,7 @@ public partial class PlayScene
             var c = x.Char; if (c == null || !c.Visible) continue;
             var sc = x.Bf ? _bfCharScroll : _dadCharScroll;
             float w = MenuUI.FlxTextWidth(30, x.Name);
-            var p = WorldToScreen(c.Position.X + c.Width * c.Scale / 2f - w / 2f, c.Position.Y - 34f - 20f, sc.X, sc.Y);
+            var p = WorldToScreen(c.Position.X + (c.PsychHitbox()?.X ?? c.Width * c.Scale) / 2f - w / 2f, c.Position.Y - 34f - 20f, sc.X, sc.Y);
             DrawFlxOutlinedText(sb, 30, x.Name, p, new Color(Color.White, a), new Color(Color.Black, a));
         }
     }

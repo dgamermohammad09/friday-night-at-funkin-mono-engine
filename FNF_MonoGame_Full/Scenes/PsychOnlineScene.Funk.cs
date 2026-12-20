@@ -29,6 +29,7 @@ public partial class PsychOnlineScene
 
     private bool InRoomNow => PsychOnline.Connected || PsychOnline.Reconnecting || PsychOnline.ReconnectTask != null;
     private bool OverLobby => InRoomNow && (_page == Page.Songs || _page == Page.Chat || (_page == Page.Text && _textField == 4));
+    private bool ChatTyping => _page == Page.Text && _textField == 4 && InRoomNow;
     public override bool NativeResolution => _page != Page.Room && !OverLobby;
 
     private const float PosterW = 336f, PosterH = 226f, PosterGap = 40f, PosterTop = 158f;
@@ -114,7 +115,7 @@ public partial class PsychOnlineScene
                     break;
                 }
                 case Page.Chat:
-                    if (label == "TYPE A MESSAGE") { r.Art = "@pencil"; r.Desc = "Write your own message (keyboard or the D-pad keyboard)."; }
+                    if (label == "TYPE A MESSAGE") { r.Art = "@pencil"; r.Desc = SystemKeyboard.Enabled ? "Write your own message with the console keyboard." : "Write your own message - just type, Enter sends."; }
                     else if (label == "BACK") { r.Art = "@back"; r.Color = FunkUI.Paper; r.Desc = "Back to the room."; }
                     else { r.Art = "@mic"; r.Desc = "Send \"" + label.ToLowerInvariant() + "\" to everyone in the room."; }
                     break;
@@ -178,6 +179,7 @@ public partial class PsychOnlineScene
         _desat ??= LoadOpt("menus/main_menu/menuDesat.png");
         var rows = Rows();
         bool over = OverLobby;
+        if (over && ChatTyping) { DrawLobby(sb); return; }   // chat input line lives in the lobby's chat column
         if (over) DrawLobby(sb, hud: false);
         var vrows = _page is Page.Main or Page.Rooms or Page.Songs or Page.Chat or Page.Account ? VisualRows(rows) : new List<FunkMenu.Row>();
         float dt = Math.Clamp((float)(_posterClock.Elapsed.TotalSeconds - _posterLastT), 0f, 0.1f); _posterLastT = _posterClock.Elapsed.TotalSeconds;

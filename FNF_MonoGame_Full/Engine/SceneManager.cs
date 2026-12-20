@@ -38,6 +38,8 @@ public abstract class Scene
     /// <summary>True: the game renders this scene into a back-buffer sized target (crisp on big screens). The scene still
     /// works in 1280x720 logical units but must scale its own batches (ModernUI.Begin does it).</summary>
     public virtual bool NativeResolution => false;
+    /// <summary>True: the game does not clear the frame before Draw (the previous frame stays visible, e.g. while a story song loads).</summary>
+    public virtual bool KeepPreviousFrame => false;
 }
 
 /// <summary>
@@ -48,6 +50,9 @@ public class SceneManager
 {
     /// <summary>Dev clock: game time (sum of update deltas) since the first scene was loaded (FNF_SHOTS_FROMSCENE=1 time base for FNF_SHOTS and FNF_DEVKEYS).</summary>
     public static double DevSceneGameTime = -1;
+    // FNF_FRAMEWALL="a,b": log every update between wall seconds a and b ([FRAME] scene, dt, wall clock)
+    private static readonly double[] s_frameWall = System.Environment.GetEnvironmentVariable("FNF_FRAMEWALL") is string __fw && __fw.Contains(',')
+        ? System.Array.ConvertAll(__fw.Split(','), x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)) : null;
 
     public Scene CurrentScene { get; private set; }
     private Scene _nextScene;
@@ -103,6 +108,8 @@ public class SceneManager
     {
         float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
         if (DevSceneGameTime >= 0) DevSceneGameTime += dt;
+        if (s_frameWall != null && DevPhaseShots.Wall.Elapsed.TotalSeconds >= s_frameWall[0] && DevPhaseShots.Wall.Elapsed.TotalSeconds <= s_frameWall[1])
+            Console.WriteLine($"[FRAME] {CurrentScene?.GetType().Name} dt={dt:F4} game={DevSceneGameTime:F3}{DevPhaseShots.W}{(CurrentScene is FNF_MonoGame.Scenes.PlayScene __ps ? __ps.DevFrameInfo : "")}");
         
         // Fade out current scene
         if (_fadingOut)
@@ -185,6 +192,7 @@ public class SceneManager
     public static double LastLoadMs, LastFirstFrameMs;
     private void LoadTimed(Scene s)
     {
+        PreviousSceneName = _loadName;
         _loadSw = System.Diagnostics.Stopwatch.StartNew(); _loadName = s.GetType().Name; _readySw = _loadSw;
         CrashHandler.Note($"{System.DateTime.Now:HH:mm:ss} scene {_loadName}");
         s.Load();
@@ -192,6 +200,8 @@ public class SceneManager
         MemStats.Log($"load {_loadName}");
     }
     private static System.Diagnostics.Stopwatch _readySw;
+    /// <summary>Type name of the scene loaded before the current one (null at startup).</summary>
+    public static string PreviousSceneName { get; private set; }
     /// <summary>Scene finished its deferred loading (PlayScene: stage, characters, notes, song audio ready).</summary>
     public static void MarkReady(string what)
     {

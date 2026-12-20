@@ -91,6 +91,7 @@ public partial class PlayScene
         UpdateNoteUnderlay(dt);
         if (_psychScoreBopT >= 0f) { _psychScoreBopT += dt; if (_psychScoreBopT >= 0.2f) _psychScoreBopT = -1f; }
         ApplyStrumLock();
+        PsoApplyNoModchart();
     }
 
     // ---- Time Bar (Psych timeBarType: Time Left / Time Elapsed / Song Name / Disabled) ----

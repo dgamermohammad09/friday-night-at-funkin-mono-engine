@@ -58,7 +58,9 @@ public partial class PlayScene
 
     private static float? _devForceDeathAt = ParseEnvF("FNF_FORCE_DEATH_AT");
     private static float? _devForceCanMissAt = ParseEnvF("FNF_FORCE_CANMISS_AT");
-    private static float? _devForceExplodeAt = ParseEnvF("FNF_FORCE_EXPLODE_AT"); // = 2hot.hxc takeCanDamage() killing Pico
+    private static float? _devForceExplodeAt = ParseEnvF("FNF_FORCE_EXPLODE_AT");
+    private static float? _devUncockAt = ParseEnvF("FNF_UNCOCK_AT");
+    private bool _2hotDevNoCock; // dev FNF_UNCOCK_AT: later cockgun hits do not cock the gun (robust against frame hitches) // = 2hot.hxc takeCanDamage() killing Pico
     private static readonly float? _devDeathConfirmAt = ParseEnvF("FNF_DEATH_CONFIRM_AT"); // seconds after the game over opened
     private static float? ParseEnvF(string name)
     {
@@ -74,10 +76,13 @@ public partial class PlayScene
         if (_devForceDeathAt is float t && _conductor.SongPosition >= t) { _devForceDeathAt = null; _health = 0f; }
         if (_devForceExplodeAt is float e && _conductor.SongPosition >= e) { _devForceExplodeAt = null; _2hotPicoExplodeDeath = true; _health = 0f; }
         if (_devForceCanMissAt is float c && _conductor.SongPosition >= c) { _devForceCanMissAt = null; _botplay = false; _health = 0.05f; }
+        // FNF_UNCOCK_AT=<song s>: same as the original harness (2hot gunCocked = false, health = 0.4): the next firegun
+        // hit is cancelled, the note is missed when it leaves the window and takeCanDamage() kills Pico.
+        if (_devUncockAt is float u && _conductor.SongPosition >= u) { _devUncockAt = null; _2hotGunCocked = false; _2hotDevNoCock = true; _health = 0.4f; Console.WriteLine($"UNCOCK t={_conductor.SongPosition * 1000:F1}"); }
     }
 
     /// <summary>PlayState.update: health &lt;= HEALTH_MIN -> pause audio, deathCounter++, GAME_OVER event, moveToGameOver().</summary>
-    private void StartGameOverV()
+    private void StartGameOverV(float dt = 0f)
     {
         _gameOver = true;
         Input.GameplayMode = false; // GameOverSubState: controls.ACCEPT/BACK -> pad A/B must work (face buttons are notes only in gameplay)
@@ -90,7 +95,9 @@ public partial class PlayScene
         Audio.StopMusic();
         Audio.StopVoices();
         _goPreDelay = _boyfriend?.JsonData?.Death?.PreTransitionDelay ?? 0f;
-        if (_goPreDelay <= 0f) OpenGameOverSubState();
+        // FlxState.tryUpdate: the substate requested by moveToGameOver() is created AND updated in the same frame
+        // (firstDeath / explosion start before anything is drawn - no frame of the dying pose or idle).
+        if (_goPreDelay <= 0f) { OpenGameOverSubState(); UpdateGameOverV(dt); }
     }
 
     /// <summary>GameOverSubState.new/create + setCameraTarget.</summary>
@@ -127,8 +134,10 @@ public partial class PlayScene
             // a JSON "firstDeath" fall back to the old dead_sprites sheets.
             bool jsonDeath = _boyfriend.JsonData?.Animations?.Any(a => a.Name == "firstDeath") == true;
             if (!jsonDeath) _boyfriend.LoadDeathSprites(Game);
-            // resetCharacter(): back to the original position, dance(true) (idle), updateHitbox.
-            _boyfriend.PlayAnimation(_boyfriend.JsonData?.StartingAnimation ?? "idle", true);
+            // resetCharacter(): back to the original position + dance(true) + updateHitbox, but BaseCharacter.dance()
+            // returns early once isDead is set (GameOverSubState sets it first), so the death-moment animation stays
+            // (and getMidPointOld below uses its frame size). Legacy dead_sprites characters still reset to idle.
+            if (!jsonDeath) _boyfriend.PlayAnimation(_boyfriend.JsonData?.StartingAnimation ?? "idle", true);
         }
 
         // FlxG.camera keeps its current scroll/zoom; target = getMidPointOld(bf) + getDeathCameraOffsets().
@@ -136,7 +145,9 @@ public partial class PlayScene
         _goZoom = _defaultCamZoom * _cameraBopMultiplier;
         if (_boyfriend != null)
         {
-            var mid = _boyfriend.GetMidpoint();
+            // getMidPointOld(boyfriend) of the current frame; cameraFollowPoint is a 1x1 FlxObject and FlxCamera.follow
+            // centres on its getMidpoint() -> +0.5.
+            var mid = _boyfriend.GetCurrentFrameMidpointOld() + new Vector2(0.5f, 0.5f);
             var off = _boyfriend.JsonData?.Death?.CameraOffsets;
             _goTargetX = mid.X + (off?.Length >= 2 ? off[0] : 0f);
             _goTargetY = mid.Y + (off?.Length >= 2 ? off[1] : 0f);
@@ -170,7 +181,7 @@ public partial class PlayScene
                     if (_goExplosion.CurrentAnimation == "intro") _goExplosion.PlayAnimation("Loop Start", true, true);
                 };
                 _goExplosionPos = new Vector2(_boyfriend.Position.X - 1100f, _boyfriend.Position.Y - 1000f);
-                Console.WriteLine($"[GAMEOVER] explosion anims=[{string.Join(",", sheet.Animations.Keys.Concat(sheet.CompositeAnimations.Keys).Distinct())}]");
+                Console.WriteLine($"[GAMEOVER] explosion anims=[{string.Join(",", sheet.Animations.Keys.Concat(sheet.CompositeAnimations.Keys).Distinct())}] pos={_goExplosionPos} tl={sheet.GetTimelineBounds(_goExplosion.ResolvedAnimName)} whole={sheet.WholeMainTimelineBounds}");
             }
             else Console.WriteLine("[GAMEOVER] picoExplosionDeath atlas missing");
             _goExplodeTimer = 3.0f;
@@ -271,8 +282,8 @@ public partial class PlayScene
             // PlayState keeps updating during the pre-transition delay (persistentUpdate is turned off only in the substate).
             _goPreDelay -= dt;
             _boyfriend?.Update(dt);
-            if (_goPreDelay <= 0f) OpenGameOverSubState();
-            return;
+            if (_goPreDelay > 0f) return;
+            OpenGameOverSubState(); // timer fired: the substate is updated in this same frame
         }
         _gameOverTimer += dt;
         _goElapsed += dt;
@@ -416,7 +427,8 @@ public partial class PlayScene
                     _goSinged?.Stop();
                     PlayStateParams p = BuildParams();
                     if (_weekSongs == null) p.WeekSongs = null;
-                    Game.Scenes.ChangeScene(new PlayScene(p));
+                    s_retryFadeNext = _goMusicSuffix == "-pixel" ? "pixel" : "normal"; // resetPlaying: camGame fades back in
+                    if (UseInPlaceRetry) RetryInPlace(p); else Game.Scenes.ChangeScene(new PlayScene(p)); // PlayState.needsReset: restart in place (PlayScene.Retry.cs)
                     return;
                 }
             }
@@ -429,7 +441,10 @@ public partial class PlayScene
         _goRetry?.Update(dt);
         _goNeneKnife?.Update(dt);
         _goExplosion?.Update(dt);
+        if (_devGoLog is float gl && _goElapsed <= gl)
+            Console.WriteLine($"DFR d={_goElapsed:F3} cam={_goCamX - 640f:F2},{_goCamY - 360f:F2} zoom={_goZoom:F3} bf={_boyfriend?.CurrentAnimation}:{_boyfriend?.SpriteFrameIndex} ex={_goExplosion?.CurrentAnimation}:{_goExplosion?.FrameIndex} expos={_goExplosionPos} bfpos={_boyfriend?.Position}");
     }
+    private static readonly float? _devGoLog = ParseEnvF("FNF_GOLOG"); // dev: per-frame game over trace for the first N seconds
 
     /// <summary>GameOverSubState.confirmDeath.</summary>
     private void GoConfirm()
@@ -440,6 +455,7 @@ public partial class PlayScene
         _goQuoteSound?.Stop(); _goQuoteSound = null; _goQuoteFadePending = false;
         CallOnLuas("onGameOverConfirm", true);
         GoStartDeathMusic(1f, true);
+        GoPrepareRetryAudio();
         string id = GoPlayerId;
         if (_boyfriend != null)
         {
@@ -505,12 +521,58 @@ public partial class PlayScene
         }
         spriteBatch.End();
 
-        if (_goFadeT >= 0f)
+        if (_goFadeT >= 0f && _goMusicSuffix == "-pixel")
+        {
+            // bf-pixel (musicSuffix '-pixel'): RetroCameraFade.fadeToBlack(camera, 10, 2): FlxTimer 0.2 s x10, tick k sets the
+            // ColorMatrixFilter offset -V*255 with V = (k-1)/10 (0 .. 0.9, never 1), then the 2 s timer resets the song.
+            int k = Math.Min(10, (int)Math.Floor(_goFadeT / 0.2f + 1e-4f));
+            float v = k >= 1 ? (k - 1) / 10f : 0f;
+            W6DrawOffsetQuad(spriteBatch, -v * 255f);
+        }
+        else if (_goFadeT >= 0f)
         {
             spriteBatch.Begin(samplerState: SamplerState.LinearClamp, blendState: BlendState.NonPremultiplied);
             spriteBatch.Draw(Assets.Pixel, new Rectangle(0, 0, FNFGame.SCREEN_WIDTH, FNFGame.SCREEN_HEIGHT), Color.Black * Math.Clamp(_goFadeT / 2f, 0f, 1f));
             spriteBatch.End();
         }
         QsDrawGameOverFlash(spriteBatch); // FlxG.camera.flash from the QT sawblade instakill persists into the game over
+    }
+
+    // ---- GameOverSubState.confirmDeath -> resetPlaying(pixel): the restarted song's camGame fades back in ----
+    // normal: FlxG.camera.fade(BLACK, 1, true) = black alpha 1 -> 0 over 1 s on camGame (HUD not covered);
+    // pixel:  RetroCameraFade.fadeBlack(camera, 10, 1) = offset -255 at once, then FlxTimer 0.1 s x11: V = 1, 0.9 .. 0.
+    private static string s_retryFadeNext;
+    private string _retryFade;
+    private float _retryFadeT = -1f;
+    private float _retryClock = -1f;
+    public float DevRetryFadeElapsed => _retryClock;
+    private void RetryFadeTick(float dt)
+    {
+        if (_retryFade == null)
+        {
+            _retryFade = s_retryFadeNext ?? ""; s_retryFadeNext = null;
+            _retryFadeT = _retryFade.Length > 0 ? 0f : -1f;
+            _retryClock = _retryFadeT;
+            if (_retryFadeT == 0f) Console.WriteLine($"[RETRYFADE] start {_retryFade} wall={FNF_MonoGame.Engine.InputManager.DevShotClock?.Invoke():F3}");
+            return;
+        }
+        if (_retryClock >= 0f) _retryClock += dt;
+        if (_retryFadeT >= 0f) { _retryFadeT += dt; if (_retryFadeT > 1.5f) _retryFadeT = -1f; }
+    }
+    private void RetryFadeDraw(SpriteBatch sb)
+    {
+        if (_retryFadeT < 0f || string.IsNullOrEmpty(_retryFade)) return;
+        if (_retryFade == "pixel")
+        {
+            int k = (int)Math.Floor(_retryFadeT / 0.1f + 1e-4f);
+            float v = k == 0 ? 1f : Math.Max(0f, (11 - k) / 10f);
+            if (v > 0f) W6DrawOffsetQuad(sb, -v * 255f);
+            return;
+        }
+        float a = 1f - _retryFadeT;
+        if (a <= 0f) return;
+        sb.Begin(samplerState: SamplerState.PointClamp, blendState: W6StraightKeepAlpha);
+        sb.Draw(Assets.Pixel, new Rectangle(0, 0, FNFGame.SCREEN_WIDTH, FNFGame.SCREEN_HEIGHT), new Color(Color.Black, a));
+        sb.End();
     }
 }

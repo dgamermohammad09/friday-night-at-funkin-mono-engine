@@ -65,11 +65,11 @@ public partial class PlayScene
         _psoDensity = count == 0 || instSec <= 0 ? 0 : count / (instSec / rate) / 2.0;
         Console.WriteLine($"[PSO] note density score: {_psoDensity:F3} for total of {count} notes (inst {instSec:F1}s), max FP {PsychOnline.CalcFP(1, 0, _psoDensity, count, count)}");
         if ((PsychOnline.State?.Bool("hideGF") ?? false) && _girlfriend != null) { _girlfriend.Visible = false; Console.WriteLine("[PSO] hideGF"); }
-        if (MpBotDev && !_psoBotSent) { _psoBotSent = true; PsychOnline.Send("botplay"); }
+        if (PsoBot && !_psoBotSent) { _psoBotSent = true; PsychOnline.Send("botplay"); }
     }
 
     /// <summary>A person plays our side (not botplay / dev bot): dad side always uses the local input on the opponent strumline.</summary>
-    private bool PsoHumanInput => !MpBotDev && (!PsychOnline.PlaysAsBF || !_botplay);
+    private bool PsoHumanInput => !PsoBot && (!PsychOnline.PlaysAsBF || !_botplay);
     private Character PsoSelfChar => PsychOnline.PlaysAsBF ? _boyfriend : _opponent;
     private static bool PsoHas(Character c, string anim) => c != null && (c.HasJsonAnimation(anim) || c.HasAnimation(anim));
 
@@ -230,10 +230,10 @@ public partial class PlayScene
     {
         double fp = PsychOnline.CalcFP(PsoRatingPercent, _psoMissCount, _psoDensity, _psoTotalNotesHit, _psoMaxCombo);
         bool finished = Audio.MusicLength > 0 && _conductor.SongPosition >= Audio.MusicLength - 3.0;
-        bool valid = !MpBotDev && !_psoBotSent && finished && Environment.GetEnvironmentVariable("FNF_MP_END_AT") == null;
+        bool valid = !PsoBot && !_psoBotSent && !_psoNoBadNotes && finished && Environment.GetEnvironmentVariable("FNF_MP_END_AT") == null;
         Console.WriteLine($"[PSO] end: FP {fp} (acc {PsoRatingPercent * 100:F2}% misses {_psoMissCount} hit {_psoTotalNotesHit:F2} maxCombo {_psoMaxCombo}) finished={finished} valid={valid} inputs={_psoInputs.Count} | received strumPlay {_psoRxStrum}, charPlay {_psoRxChar}, rating popups {_psoRxPopups}");
         if (Environment.GetEnvironmentVariable("FNF_PSO_FORCE_SUBMIT") == "1") valid = true;   // dev: exercise the save/upload path
-        if (!valid) { PsoLastSubmit = finished ? "FP not saved (botplay)" : "FP not saved (song not finished)"; return; }
+        if (!valid) { PsoLastSubmit = finished ? (_psoNoBadNotes && !PsoBot && !_psoBotSent ? "FP not saved (No Hurt Notes)" : "FP not saved (botplay)") : "FP not saved (song not finished)"; return; }
         double gained = PsychOnline.SaveFP(PsoRatingPercent, _psoMissCount, _psoDensity, _psoTotalNotesHit, _psoMaxCombo);
         PsoLastSubmit = "+" + gained + " FP (total " + PsychOnline.FunkinPoints + ")";
         if (FNF_MonoGame.Engine.PsychEngine.ClientPrefs.Data.DisableReplays) return;

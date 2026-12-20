@@ -246,7 +246,7 @@ public class InputManager
         { double now = _devClock.Elapsed.TotalSeconds; UpdateRumble((float)(now - _lastRumbleT)); _lastRumbleT = now; }
         _devKeysFrame.Clear();
         if (_devKeys.Count > 0 && DevKeysNow() >= _devKeys[0].t)   // at most one injected key per frame (sorted by time)
-        { _devKeysFrame.Add(_devKeys[0].k); System.Console.WriteLine($"[DEVKEY] {_devKeys[0].k} t={DevKeysNow():F3}"); _devKeys.RemoveAt(0); }
+        { _devKeysFrame.Add(_devKeys[0].k); System.Console.WriteLine($"[DEVKEY] {_devKeys[0].k} t={DevKeysNow():F3}{DevPhaseShots.W}"); _devKeys.RemoveAt(0); }
         _previousKeyboard = _currentKeyboard;
         _previousGamePad = _currentGamePad;
         _previousMouse = _currentMouse;

@@ -113,13 +113,19 @@ public partial class PlayScene
         {
             if (!string.Equals(ev.Name, "Change Character", StringComparison.OrdinalIgnoreCase)) continue;
             var (v1, v2) = GetPsychEventValues(ev.Value);
-            string target = (v1 ?? "").Trim().ToLowerInvariant(), name = (v2 ?? "").Trim();
-            if (name.Length == 0) continue;
-            int slot = target switch { "gf" or "girlfriend" or "2" => 2, "dad" or "opponent" or "1" => 1, "bf" or "boyfriend" or "0" or "player" => 0, _ => int.TryParse(target, out int n) ? n : 0 };
-            string key = slot + "|" + name.ToLowerInvariant();
-            if (_psychPreloadedChars.ContainsKey(key)) continue;
-            try { _psychPreloadedChars[key] = BuildPsychCharacter(slot, name); }
-            catch (Exception ex) { Console.WriteLine($"[PSYCH-EVENT] preload {name} failed: {ex.Message}"); }
+            PreloadPsychChangeCharacter(v1, v2);
         }
+    }
+
+    /// <summary>addCharacterToList for one (target, name) pair; true when a character was built.</summary>
+    internal bool PreloadPsychChangeCharacter(string v1, string v2)
+    {
+        string target = (v1 ?? "").Trim().ToLowerInvariant(), name = (v2 ?? "").Trim();
+        if (name.Length == 0) return false;
+        int slot = target switch { "gf" or "girlfriend" or "2" => 2, "dad" or "opponent" or "1" => 1, "bf" or "boyfriend" or "0" or "player" => 0, _ => int.TryParse(target, out int n) ? n : 0 };
+        string key = slot + "|" + name.ToLowerInvariant();
+        if (_psychPreloadedChars.ContainsKey(key)) return false;
+        try { _psychPreloadedChars[key] = BuildPsychCharacter(slot, name); return true; }
+        catch (Exception ex) { Console.WriteLine($"[PSYCH-EVENT] preload {name} failed: {ex.Message}"); return false; }
     }
 }

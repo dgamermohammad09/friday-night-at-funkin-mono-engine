@@ -22,6 +22,7 @@ public class Nene : Character
 
     public override Vector2 GetMidpoint()
     {
+        if (PsychHitbox() is Vector2 phb) return new Vector2(Position.X + phb.X / 2f, Position.Y + phb.Y / 2f); // Psych stage: flixel hitbox
         float num = GetIdleFrameWidth() * Scale / 2f;
         float num2 = GetIdleFrameHeight() * Scale / 2f;
         return new Vector2(Position.X + num, Position.Y + num2);
@@ -129,6 +130,7 @@ public class Nene : Character
     private int _knifeState = STATE_DEFAULT;
     public int KnifeState => _knifeState;
     private int _blinkCountdown = MIN_BLINK_DELAY;
+    private static readonly bool _dbg = System.Environment.GetEnvironmentVariable("FNF_NENELOG") != null;
     private bool _animationFinished;
     private bool _wasFinished;
     private string _lastAnim;
@@ -144,21 +146,43 @@ public class Nene : Character
 
     private static float Health => FNF_MonoGame.Scenes.PlayScene.Current?.PlayerHealth ?? 1f;
 
+    // Script differences between the five Nene scripts (funkin.assets preload/scripts/characters):
+    // nene / nene-tankmen: READY -> LOWER plays 'lowerKnife' on the next beat (dance()).
+    // nene-christmas / nene-dark / nene-pixel: 'lowerKnife' plays immediately in transitionState(), dance() has no LOWER case.
+    // nene-pixel (SparrowCharacter): default dance is force-restarted, READY blinks with 'idleKnifeBlink' and returns to
+    //   'idleKnife' when the blink finishes (onAnimationFinished also handles STATE_READY).
+    private bool IsPixel => string.Equals(CurCharacter ?? Name, "nene-pixel", System.StringComparison.OrdinalIgnoreCase);
+    private bool LowerImmediately
+    {
+        get
+        {
+            string id = (CurCharacter ?? Name ?? "").ToLowerInvariant();
+            return id == "nene-christmas" || id == "nene-dark" || id == "nene-pixel";
+        }
+    }
+
     /// <summary>nene.hxc dance(): state-dependent; STATE_DEFAULT is the normal danceLeft/danceRight.</summary>
     protected override bool DanceOverride()
     {
         switch (_knifeState)
         {
             case STATE_DEFAULT:
+                if (IsPixel)
+                {   // nene-pixel.hxc: playAnimation(dance, true)
+                    PlayAnimation(_danceLeft ? "danceRight" : "danceLeft", true);
+                    _danceLeft = !_danceLeft;
+                    return true;
+                }
                 return false; // base: alternate danceLeft / danceRight
             case STATE_PRE_RAISE:
                 PlayAnimation("danceLeft", false);
                 _danceLeft = false; // hasDanced = false
                 return true;
             case STATE_READY:
+                if (_dbg) System.Console.WriteLine($"NENEDBG dance READY countdown={_blinkCountdown} cur={CurrentAnimation}");
                 if (_blinkCountdown == 0)
                 {
-                    PlayAnimation("idleKnife", false);
+                    PlayAnimation(IsPixel ? "idleKnifeBlink" : "idleKnife", false);
                     _blinkCountdown = _rng.Next(MIN_BLINK_DELAY, MAX_BLINK_DELAY + 1); // FlxG.random.int is inclusive
                 }
                 else
@@ -167,7 +191,7 @@ public class Nene : Character
                 }
                 return true;
             case STATE_LOWER:
-                if (CurrentAnimation != "lowerKnife")
+                if (!LowerImmediately && CurrentAnimation != "lowerKnife")
                     PlayAnimation("lowerKnife", false);
                 return true;
             default:
@@ -185,7 +209,7 @@ public class Nene : Character
         bool finished = _sprite.Finished;
         if (anim != _lastAnim) { _wasFinished = false; _lastAnim = anim; }
         if (finished && !_wasFinished
-            && (_knifeState == STATE_RAISE || _knifeState == STATE_LOWER))
+            && (_knifeState == STATE_RAISE || _knifeState == STATE_LOWER || (_knifeState == STATE_READY && IsPixel)))
         {
             _animationFinished = true;
             TransitionState();
@@ -237,7 +261,16 @@ public class Nene : Character
                 break;
             case STATE_READY:
                 if (Health > VULTURE_THRESHOLD)
-                    _knifeState = STATE_LOWER; // lowerKnife plays on the next beat
+                {
+                    _knifeState = STATE_LOWER; // nene/nene-tankmen: lowerKnife plays on the next beat
+                    if (LowerImmediately) { PlayAnimation("lowerKnife", false); _animationFinished = false; }
+                }
+                else if (_animationFinished)
+                {   // nene-pixel: blink finished -> back to idleKnife
+                    if (_dbg) System.Console.WriteLine($"NENEDBG finished READY cur={CurrentAnimation}");
+                    PlayAnimation("idleKnife", false);
+                    _animationFinished = false;
+                }
                 break;
             case STATE_LOWER:
                 if (_animationFinished)

@@ -2833,6 +2833,7 @@ public partial class FreeplayScene : Scene
 
         // Confirm
 
+        DevChainTick(); // dev FNF_DEV_FPCHAIN long-session test (FreeplayScene.DevChain.cs)
         if ((Input.ConfirmPressed || _instForceConfirm) && !_diffTransitioning)
 
         {
@@ -3314,7 +3315,7 @@ public partial class FreeplayScene : Scene
 
                     Audio.StopMusic();
 
-                    var fpParams = PlayStateParams.ForFreeplay(playSongName, diff, song.ModPath); if (_instChosen != null) fpParams.TargetInstrumental = _instChosen; Game.Scenes.ChangeScene(new PlayScene(fpParams));
+                    var fpParams = PlayStateParams.ForFreeplay(playSongName, diff, song.ModPath); if (_instChosen != null) fpParams.TargetInstrumental = _instChosen; PlayScene.SwitchToSong(Game.Scenes, fpParams); // funnyCam.fade onComplete -> LoadingState.loadPlayState: straight switch, the black frame stays up while the song loads (no port fade / loading screen; was +0.35 s)
 
                 }
 
@@ -5002,7 +5003,7 @@ public partial class FreeplayScene : Scene
 
             // Simulate 80% grayscale by lerping color toward gray
 
-            Color capsuleTint = new Color(Color.White, groupAlpha);
+            Color capsuleTint = Color.White;   // initJumpIn/forcePosition: capsule.alpha = 1 after initRandom's group alpha 0.5 (only the children keep 0.5)
 
 
 
@@ -5029,15 +5030,16 @@ public partial class FreeplayScene : Scene
 
             // their local coords relative to group.x/y (which we treat as `pos`).
 
-            float untrimmedW = frame.FrameWidth > 0 ? frame.FrameWidth : frame.SourceRect.Width;
+            var originFrame = (_capsuleSelected != null && _capsuleSelected.Count > 0) ? _capsuleSelected[0] : frame;   // flixel origin = centre of the first atlas frame when `frames` was set (orig trace: unselected fw=602, origin.x 306)
+            float untrimmedW = originFrame.FrameWidth > 0 ? originFrame.FrameWidth : originFrame.SourceRect.Width;
 
-            float untrimmedH = frame.FrameHeight > 0 ? frame.FrameHeight : frame.SourceRect.Height;
+            float untrimmedH = originFrame.FrameHeight > 0 ? originFrame.FrameHeight : originFrame.SourceRect.Height;
 
             Vector2 untrimmedOrigin = new Vector2(untrimmedW * 0.5f, untrimmedH * 0.5f);
 
-            // Original: capsule.offset.x = selected ? 0 : -5 (visible shift, capsule only)
+            // Original: capsule.offset.x = selected ? 0 : -5; flixel draws at x - offset.x -> unselected body 5 px to the RIGHT
 
-            float capsuleOffsetX = isSelected ? 0f : -5f;
+            float capsuleOffsetX = isSelected ? 0f : 5f;
 
             Vector2 capsuleDrawPos = pos
 
@@ -5243,22 +5245,22 @@ public partial class FreeplayScene : Scene
 
         const int FontSize = 24;
 
-        var font = Assets.GetNamedFont("5by7", FontSize) ?? Assets.GetFont(FontSize);
+        var font = BfCardFont(32, false) ?? Assets.GetFont(FontSize);   // CapsuleText: FlxText size Std.int(40 * realScaled 0.8) = 32, font "5by7" (regular, not bold) -> 22.4 FontStash
 
         if (font == null) return;
 
 
 
-        float textX = capsulePos.X + 159f * childZoom;
+        float textX = capsulePos.X + (159f + 2f) * childZoom;   // + FlxText 2 px gutter (measured -2,-2 vs the original)
 
-        float textY = capsulePos.Y + 45f * childZoom;
+        float textY = capsulePos.Y + (45f + 2f) * childZoom;
 
         string clipped = displayName;   // CapsuleText: clipRect(offset.x, 0, clipWidth, h), no ellipsis
 
         var pos = new Vector2(textX, textY);
         float clipW = CapsuleClipWidth(song) * childZoom, textW = font.MeasureString(displayName).X * childZoom;
         bool clipOn = textW > clipW;
-        if (clipOn) { pos.X -= selected ? CapsuleTextScroll(textW - clipW) : 0f; BeginTextClip(sb, textX, textY - 20f * childZoom, clipW, 80f * childZoom); }
+        if (clipOn) { pos.X -= selected ? CapsuleTextScroll(textW - clipW) : 0f; BeginTextClip(sb, textX - 2f * childZoom, textY - 22f * childZoom, clipW, 80f * childZoom); }
 
 
 
@@ -6088,7 +6090,7 @@ public partial class FreeplayScene : Scene
 
         // Alpha pulses via sine wave (original: targetAmt = (sin(hintTimer)+1)/2, alpha = lerp(0.3, 0.9, targetAmt))
 
-        var font = Assets.GetFont(32);
+        var font = BfCardFont(32, false); // FlxText font "5by7" size 32, bold false -> 5by7-regular at em*0.7 (was VCR: wider + wrong glyphs)
 
         if (font == null) return;
 
@@ -6098,7 +6100,9 @@ public partial class FreeplayScene : Scene
 
         var hintCol = new Color(0x5F, 0x5F, 0x5F) * hintAlpha;
 
-        float y = 18f + _hintSlideY + _exitOverhangYOffset * (182f / 164f);   // exit mover: y -> -overhangStuff.height
+        sb.End(); // FontStash glyphs are premultiplied: AlphaBlend (the UI batch is NonPremultiplied)
+        sb.Begin(samplerState: SamplerState.LinearClamp, blendState: BlendState.AlphaBlend, transformMatrix: _csShiftCur == 0f ? (Matrix?)null : Matrix.CreateTranslation(0f, _csShiftCur, 0f));
+        float y = 18f + 2f + _hintSlideY + _exitOverhangYOffset * (182f / 164f);   // + FlxText gutter   // exit mover: y -> -overhangStuff.height
 
 
 
@@ -6164,10 +6168,12 @@ public partial class FreeplayScene : Scene
 
             float x = fieldCenter - sz.X / 2f;
 
-            font.DrawText(sb, hint, new Vector2(x, y), hintCol);
+            font.DrawText(sb, hint, new Vector2(MathF.Round(x), MathF.Round(y)), hintCol);
 
         }
 
+        sb.End();
+        sb.Begin(samplerState: SamplerState.PointClamp, blendState: BlendState.NonPremultiplied, transformMatrix: _csShiftCur == 0f ? (Matrix?)null : Matrix.CreateTranslation(0f, _csShiftCur, 0f));
     }
 
 
@@ -6775,7 +6781,7 @@ public partial class FreeplayScene : Scene
         if (djLazy && Environment.GetEnvironmentVariable("FNF_DJ_LAZYALL") == "1") SpriteSheet.LazyCompositeKeep.Remove(djFilter[2]); // dev: confirm via JIT too
         try { _djSheet = SpriteSheet.Load(Game, sheetPath,
 
-            preRenderComposites: true, preRenderFilter: djFilter); }
+            preRenderComposites: true, preRenderFilter: djFilter, swfMode: true); }   // AnimateAtlasFreeplayDJ swfMode: true
         finally { SpriteSheet.LazyCompositeKeep = null; }
 
         if (_djSheet == null) return;

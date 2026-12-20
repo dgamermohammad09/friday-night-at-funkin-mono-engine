@@ -66,7 +66,10 @@ public class Note
     public float HitHealth { get => Data.HitHealth; set => Data.HitHealth = value; }
     public float MissHealth { get => Data.MissHealth; set => Data.MissHealth = value; }
     public bool HitCausesMiss { get => Data.HitCausesMiss; set => Data.HitCausesMiss = value; }
-    public string Texture { get => Data.Texture; set => Data.Texture = value; }
+    /// <summary>Note.rating: 'unknown' until popUpScore sets the judgement name (sick/good/bad/shit) before goodNoteHit.</summary>
+    public string rating { get => Data.PsychRating; set => Data.PsychRating = value; }
+    // Note.set_texture -> reloadNote(texture): a non-empty texture sets rgbShader.enabled = false
+    public string Texture { get => Data.Texture; set { if (Data.Texture != value) { Data.Texture = value; if (!string.IsNullOrEmpty(value)) Data.RgbDisabled = true; } } }
     /// <summary>The chart note this spawned note was created from (NoteField pool copy).</summary>
     public ChartNote Source { get; set; }
     /// <summary>Lua/HScript: alpha / visible of the spawned note (notes group).</summary>
@@ -127,9 +130,19 @@ public class Note
     public PsychNoteRgb rgbShader => new(this);
 
     public Vector2 Position { get; set; }
-    public float x { get => Position.X; set => Position = new Vector2(value, Position.Y); }
-    public float y { get => Position.Y; set => Position = new Vector2(Position.X, value); }
+    public float x { get => Position.X; set { Position = new Vector2(value, Position.Y); ScriptX = value; ScriptXStamp = FrameStamp; } }
+    public float y { get => Position.Y; set { Position = new Vector2(Position.X, value); ScriptY = value; ScriptYStamp = FrameStamp; } }
+    /// <summary>Script writes of note.x/y (Lua setPropertyFromGroup / HScript). Psych's followStrumNote re-copies the strum
+    /// position every frame (copyX/copyY) BEFORE onUpdatePost, so a write made this frame wins for this frame's draw;
+    /// with copyX/copyY false the last write stays. FrameStamp advances once per PlayScene update.</summary>
+    public static int FrameStamp;
+    internal float ScriptX, ScriptY; internal int ScriptXStamp = -1, ScriptYStamp = -1;
+    internal bool ScriptXActive => ScriptXStamp >= 0 && (ScriptXStamp == FrameStamp || !CopyX);
+    internal bool ScriptYActive => ScriptYStamp >= 0 && (ScriptYStamp == FrameStamp || !CopyY);
     public float Angle { get; set; }
+    /// <summary>FlxSprite.cameras (HScript); drawing follows the strum line's camera (PlayScene._psyStrumCam).</summary>
+    public object cameras { get; set; }
+    public object camera { get; set; }
     public float Alpha { get; set; } = 1f;
     public float Scale { get; set; } = 1f;
     public Color RgbColor { get; set; } = Color.White;

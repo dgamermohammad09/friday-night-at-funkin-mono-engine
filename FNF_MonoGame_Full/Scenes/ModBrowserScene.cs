@@ -347,6 +347,14 @@ public partial class ModBrowserScene : Scene
                 if (f.NeedsBrowser) { Audio.PlaySound("confirmMenu"); OpenLink(f.External.Url, HostWhy(f.External)); return; }
                 if (!f.Supported) { Audio.PlaySound("cancelMenu"); SetStatus(f.Ext + " archives can't be installed here (ZIP / 7Z / RAR only)"); return; }
                 Audio.PlaySound("confirmMenu");
+                if (_room)
+                {   // Psych Online room: download + install in the background (DownloadToasts card), the player is back in the room
+                    var bm = _cur; var bf = f;
+                    DownloadToasts.Track("gb:" + bm.Id + ":" + bf.Id + ":" + bf.Url, bm.Name, GameBanana.Install(bm, bf), () => GameBanana.Install(bm, bf), PsychOnlineScene.OnBackgroundModFinished);
+                    PsychOnlineScene.BackgroundStatus = "Downloading " + bm.Name + " in the background ...";
+                    ExitToRoom(null);
+                    return;
+                }
                 _job = GameBanana.Install(_cur, f); _jobDoneT = 0f;
                 Go(Page.Installing);
             }

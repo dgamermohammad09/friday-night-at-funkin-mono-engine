@@ -103,6 +103,26 @@ public partial class PsychOnlineScene
 
     private string _modFail;
 
+    /// <summary>Background browser install finished (DownloadToasts callback, main thread): picked up by the room scene.</summary>
+    public static string BackgroundStatus;
+    private static string _bgInstalled;
+    public static void OnBackgroundModFinished(DownloadToasts.Entry e)
+    {
+        if (e.Ok) { _bgInstalled = e.Job.Result; PsychOnline.InvalidateSongs(); }
+        else BackgroundStatus = "Download failed: " + e.Job.Error + " (F6 / click the card to retry)";
+    }
+
+    /// <summary>Room tick: status line + toast for background installs (the song list re-reads Songs() itself).</summary>
+    internal void UpdateBackgroundMods()
+    {
+        if (BackgroundStatus != null) { SetStatus(BackgroundStatus); BackgroundStatus = null; }
+        if (_bgInstalled == null || !PsychOnline.Connected) return;
+        string mod = _bgInstalled; _bgInstalled = null;
+        int n = PsychOnline.SongCountOfMod(mod);
+        SetStatus(n > 0 ? n + " new song" + (n == 1 ? "" : "s") + " from " + mod + " - SONG to pick one" : mod + " installed (no Psych songs the room can play)");
+        Toast("Installed " + mod, new Color(120, 255, 140));
+    }
+
     private void UpdateModPrompt()
     {
         var job = PsychOnline.ModJob;
@@ -119,7 +139,8 @@ public partial class PsychOnlineScene
             Audio.PlaySound("confirmMenu");
             _modFail = null;
             PsychOnline.StartModDownload(PsychOnline.RoomModUrl);
-            SetStatus("Downloading " + (PsychOnline.State?.Str("modDir") ?? "the mod") + " ...");
+            SetStatus("Downloading " + (PsychOnline.State?.Str("modDir") ?? "the mod") + " in the background ...");
+            _overlay = Overlay.None;   // non-blocking: the download card (DownloadToasts) shows the progress, the room stays usable
             return;
         }
         if (Input.IsGamePadPressed(Buttons.Y) || Input.IsPressed(Keys.Y) || Input.IsPressed(Keys.Tab))

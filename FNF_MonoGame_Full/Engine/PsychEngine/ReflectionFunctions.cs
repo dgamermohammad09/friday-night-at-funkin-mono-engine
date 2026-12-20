@@ -1,4 +1,5 @@
 using System;
+using Microsoft.Xna.Framework;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -39,6 +40,8 @@ public static class ReflectionFunctions
         RegisterClass("Paths", typeof(PsychPaths));
         RegisterClass("backend.Mods", typeof(PsychMods));
         RegisterClass("Mods", typeof(PsychMods));
+        RegisterClass("substates.GameOverSubstate", typeof(GameOverSubstate)); // characterName/deathSoundName/... (Psych 1.0 path)
+        RegisterClass("GameOverSubstate", typeof(GameOverSubstate));           // Psych 0.6 path
         RegisterClass("flixel.math.FlxMath", typeof(FNF_MonoGame.Scenes.HxFlxMath));
         RegisterClass("FlxMath", typeof(FNF_MonoGame.Scenes.HxFlxMath));
         // flixel classes used through createInstance/callMethodFromClass (e.g. extra FlxCameras + FlxG.cameras.add)
@@ -46,6 +49,11 @@ public static class ReflectionFunctions
         RegisterClass("FlxCamera", typeof(FNF_MonoGame.Scenes.HxFlxCamera));
         RegisterClass("flixel.FlxSprite", typeof(FNF_MonoGame.Scenes.HxFlxSprite));
         RegisterClass("flixel.FlxG", typeof(FNF_MonoGame.Scenes.HxFlxG));
+        RegisterClass("flixel.FlxObject", typeof(FNF_MonoGame.Scenes.HxFlxObject));
+        RegisterClass("FlxObject", typeof(FNF_MonoGame.Scenes.HxFlxObject));
+        RegisterClass("tjson.TJSON", typeof(FNF_MonoGame.Scenes.HxJson));   // Psych ships tjson (TJSON.parse in mod Lua via callMethodFromClass)
+        RegisterClass("TJSON", typeof(FNF_MonoGame.Scenes.HxJson));
+        RegisterClass("haxe.Json", typeof(FNF_MonoGame.Scenes.HxJson));
         RegisterClass("FlxG", typeof(FNF_MonoGame.Scenes.HxFlxG));
         RegisterClass("Main", new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
         {
@@ -112,7 +120,13 @@ public static class ReflectionFunctions
                 {
                     result = LuaUtils.GetVarInArray(MusicBeatState.GetTargetInstance(), variable, allowMapsBool);
                 }
-                return DynValue.FromObject(lua, result);
+                try { return FromObj(lua, result); }
+                catch (Exception cex)
+                {
+                    // Psych (linc_luajit Convert.toLua): class instances (getProperty('gf')) are not pushed -> nil. Log once per name.
+                    if (_unconvLogged.Add(variable)) Console.WriteLine($"[LUA] getProperty('{variable}'): {cex.Message} -> nil");
+                    return DynValue.Nil;
+                }
             }
             catch (Exception ex)
             {
@@ -170,7 +184,7 @@ public static class ReflectionFunctions
                 {
                     result = LuaUtils.GetVarInArray(cls, variable, allowMapsBool);
                 }
-                return DynValue.FromObject(lua, result);
+                return FromObj(lua, result);
             }
             catch (Exception ex)
             {
@@ -216,6 +230,7 @@ public static class ReflectionFunctions
         {
             try
             {
+                if (funk.GameScene != null && funk.GameScene.PsychStrumsPending && StrumGroupIndex(group, ref index)) return DynValue.Nil; // members[index] == null
                 if (StrumGroupIndex(group, ref index))
                 {
                     var mods = funk.GameScene?.StrumMods;
@@ -231,6 +246,7 @@ public static class ReflectionFunctions
                             "alpha" => DynValue.NewNumber(mod.Alpha),
                             "direction" => DynValue.NewNumber(mod.Direction),
                             "visible" => DynValue.NewBoolean(mod.Visible),
+                            "texture" => DynValue.NewString(mod.Texture ?? "noteSkins/NOTE_assets"),
                             _ => DynValue.Nil
                         };
                     }
@@ -242,7 +258,7 @@ public static class ReflectionFunctions
                     if (members != null && index >= 0 && index < members.Count)
                     {
                         var note = funk.GameScene.PsychGroupLive(members[index]);
-                        return DynValue.FromObject(lua, GroupGet(note, VarName(variable), false));
+                        return FromObj(lua, GroupGet(note, VarName(variable), false));
                     }
                     return DynValue.Nil;
                 }
@@ -256,7 +272,7 @@ public static class ReflectionFunctions
                 if (realObject is System.Collections.IList list && index >= 0 && index < list.Count)
                 {
                     var item = list[index];
-                    return DynValue.FromObject(lua, GroupGet(item, variableName, allowMapsBool));
+                    return FromObj(lua, GroupGet(item, variableName, allowMapsBool));
                 }
                 return DynValue.Nil;
             }
@@ -271,6 +287,7 @@ public static class ReflectionFunctions
         {
             try
             {
+                if (funk.GameScene != null && funk.GameScene.PsychStrumsPending && StrumGroupIndex(group, ref index)) return;
                 if (StrumGroupIndex(group, ref index))
                 {
                     var mods = funk.GameScene?.StrumMods;
@@ -286,6 +303,7 @@ public static class ReflectionFunctions
                             case "alpha": mod.Alpha = (float)(value?.CastToNumber() ?? 1); break;
                             case "direction": mod.Direction = (float)(value?.CastToNumber() ?? 90); break;
                             case "visible": mod.Visible = value?.CastToBool() ?? true; break;
+                            case "texture": mod.Texture = value?.Type == DataType.String ? value.String : null; break; // StrumNote.reloadNote
                         }
                     }
                     return;
@@ -383,7 +401,7 @@ public static class ReflectionFunctions
                     string tag = variableToSave.Trim();
                     tps.MakeLuaText(tag, tt, tw, tx, ty);
                     var lt = tps.GetLuaText(tag);
-                    if (lt != null) { lt.Size = a.Length > 4 ? Convert.ToInt32(a[4]) : 8; lt.BorderStyle = "none"; lt.Alignment = "left"; } // (drawn on the HUD layer: LuaText has no camGame path)
+                    if (lt != null) { lt.Size = a.Length > 4 ? Convert.ToInt32(a[4]) : 8; lt.BorderStyle = "none"; lt.BorderSize = 1f; lt.Alignment = "left"; lt.FontName = "nokiafc22.ttf"; } // flixel FlxText defaults: FONT_DEFAULT (Nokia Cellphone FC), size 8, no border // (drawn on the HUD layer: LuaText has no camGame path)
                     return DynValue.NewBoolean(true);
                 }
                 SysType type = ResolveType(className);
@@ -453,10 +471,21 @@ public static class ReflectionFunctions
 
     /// <summary>Convert.toLua: values Lua cannot hold (objects such as cameras returned by FlxG.cameras.add or
     /// setPosition) become nil instead of failing the whole call.</summary>
+    /// <summary>Convert.toLua: FlxColor is an Int in Haxe, so XNA Colors go to Lua as the 0xRRGGBB number flixel's color getter returns
+    /// (abot-speaker.lua tracks gf.color and copies it with setProperty every frame).</summary>
+    private static readonly HashSet<string> _unconvLogged = new HashSet<string>();
+    internal static DynValue FromObj(Script lua, object v)
+    {
+        if (v is Color c) return DynValue.NewNumber((c.R << 16) | (c.G << 8) | c.B); // FlxSprite.color getter = 0xRRGGBB (native: 16777215 for white)
+        if (v is FNF_MonoGame.Scenes.HxJsonObj jo) { var t = new Table(lua); foreach (var kv in jo) t[kv.Key] = FromObj(lua, kv.Value); return DynValue.NewTable(t); }   // anon structure -> table
+        if (v is FNF_MonoGame.Scenes.HxJsonArr ja) { var t = new Table(lua); for (int i = 0; i < ja.Count; i++) t[i + 1] = FromObj(lua, ja[i]); return DynValue.NewTable(t); }   // Array -> 1-based table
+        return DynValue.FromObject(lua, v);
+    }
+
     private static DynValue SafeToLua(Script lua, object v)
     {
         if (v == null) return DynValue.Nil;
-        try { return DynValue.FromObject(lua, v); } catch { return DynValue.Nil; }
+        try { return FromObj(lua, v); } catch { return DynValue.Nil; }
     }
 
     private static object[] TableToArgs(Table args)
@@ -533,6 +562,11 @@ public static class ReflectionFunctions
     {
         if (arg == null) return null;
         if (targetType.IsInstanceOfType(arg)) return arg;
+        if (targetType == typeof(Microsoft.Xna.Framework.Color) && (arg is double || arg is long || arg is int || arg is float))
+        {   // FlxColor is an ARGB Int (callMethod('camOther.fade', {getColorFromName('black'), ...}), FlxColor('000000'))
+            uint argb = unchecked((uint)(long)Convert.ToDouble(arg, System.Globalization.CultureInfo.InvariantCulture));
+            return new Microsoft.Xna.Framework.Color((byte)(argb >> 16), (byte)(argb >> 8), (byte)argb, (byte)(argb >> 24));
+        }
         try { return Convert.ChangeType(arg, targetType); }
         catch { return arg; }
     }

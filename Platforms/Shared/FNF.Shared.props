@@ -29,6 +29,8 @@
     <PackageReference Include="MoonSharp" Version="2.0.0" />
     <!-- GameBanana mod browser: 7z / RAR archives (managed, same version as the PC / Xbox projects) -->
     <PackageReference Include="SharpCompress" Version="0.32.2" />
+    <PackageReference Include="StbImageSharp" Version="2.30.15" />
+    <PackageReference Include="StbImageWriteSharp" Version="1.16.7" />
   </ItemGroup>
 
   <!-- MonoGame DesktopGL/Android embed their own public NVorbis types; the NVorbis.dll package (needed by NAudio.Vorbis)

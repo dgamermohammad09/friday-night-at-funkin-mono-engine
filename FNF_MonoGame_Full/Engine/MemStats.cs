@@ -83,11 +83,11 @@ public static class MemStats
         if (app > PeakAppBytes) PeakAppBytes = app;
         if (g.Local + g.NonLocal > PeakGpuBytes) PeakGpuBytes = g.Local + g.NonLocal;
         const long MB = 1024 * 1024;
-        return $"[MEM] {tag} app={app / MB}MB limit={(lim > 0 ? (lim / MB).ToString() : "-")}MB gpu={g.Local / MB}MB gpuShared={g.NonLocal / MB}MB peakApp={PeakAppBytes / MB}MB peakGpu={PeakGpuBytes / MB}MB managed={GC.GetTotalMemory(false) / MB}MB texCache={SpriteSheetTextureCache.Stats}";
+        return $"[MEM] {tag} app={app / MB}MB limit={(lim > 0 ? (lim / MB).ToString() : "-")}MB gpu={g.Local / MB}MB gpuShared={g.NonLocal / MB}MB peakApp={PeakAppBytes / MB}MB peakGpu={PeakGpuBytes / MB}MB managed={GC.GetTotalMemory(false) / MB}MB texCache={SpriteSheetTextureCache.Stats} assets={AssetManager.CacheStats}";
     }
 
     public static void Log(string tag)
     {
-        try { Console.WriteLine(Line(tag)); if (_dump) Console.Write(SpriteSheetTextureCache.Dump()); } catch { }
+        try { Console.WriteLine(Line(tag)); if (_dump) { Console.Write(SpriteSheetTextureCache.Dump()); Console.Write(AssetManager.CacheDump()); } } catch { }
     }
 }

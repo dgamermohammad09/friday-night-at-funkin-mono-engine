@@ -26,6 +26,19 @@ public partial class PlayScene
         _talliesLevel[6] += _totalNotes; _talliesLevel[7] = System.Math.Max(_talliesLevel[7], _maxCombo);
     }
 
+    /// <summary>V-Slice counts Highscore.tallies.totalNotes when the chart is loaded (PlayState.regenNoteData: every
+    /// scoreable player note), not on hit/miss: botplay or an early end keeps the full total (clear % = (sick+good-missed)/all).
+    /// Psych songs keep their hit+miss count (ratingPercent uses it as totalPlayed).</summary>
+    private void UseChartTotalNotes()
+    {
+        if (PsychNotes || _chart?.Notes == null) return;
+        int n = 0;
+        foreach (var cn in _chart.Notes)
+            if (cn.IsPlayerNote && !string.Equals(cn.Kind, "non_scoreable", System.StringComparison.OrdinalIgnoreCase)) n++;
+        if (n != _totalNotes) System.Console.WriteLine($"[RESULTS] totalNotes chart={n} (hit+miss={_totalNotes})");
+        _totalNotes = n;
+    }
+
     private ResultsScene CreateResultsScene(bool isNewHighscore)
     {
         if (_weekId == null)

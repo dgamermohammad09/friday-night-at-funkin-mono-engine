@@ -90,6 +90,10 @@ public static class FrameLog
     public static double Since(Token t) => (Stopwatch.GetTimestamp() - t.T) * 1000.0 / Stopwatch.Frequency;
     public readonly struct Token { public readonly long T; public Token(long t) { T = t; } }
 
+    /// <summary>SpriteBatch restarts done this frame for per-sprite sampler/blend changes (PlayScene.SbSwap): 0 on songs
+    /// without nearest-sampled Psych sprites/texts = the same draw calls as before per-sprite antialiasing.</summary>
+    public static int BatchRestarts;
+
     public static void FrameDone(double endDrawMs, double songSec)
     {
         if (!Enabled) return;
@@ -114,7 +118,7 @@ public static class FrameLog
 #endif
         string ev; lock (_ev) { ev = _ev.ToString(); _ev.Clear(); }
         if (dt > 30 || _all || ev.Length > 0)
-            Console.WriteLine($"[FRAME] song={songSec:F3} dt={dt:F1} cpu={cpuMs:F1} upd={UpdMs:F1}/{FullUpdMs:F1} draw={DrawMs:F1} present={endDrawMs:F1} gc={g0 - _g0}/{g1 - _g1}/{g2 - _g2} pause={(pause - _pause).TotalMilliseconds:F1}{ev}");
-        _g0 = g0; _g1 = g1; _g2 = g2; _pause = pause; UpdMs = 0; FullUpdMs = 0;
+            Console.WriteLine($"[FRAME] song={songSec:F3} dt={dt:F1} cpu={cpuMs:F1} upd={UpdMs:F1}/{FullUpdMs:F1} draw={DrawMs:F1} present={endDrawMs:F1} gc={g0 - _g0}/{g1 - _g1}/{g2 - _g2} pause={(pause - _pause).TotalMilliseconds:F1} sbr={BatchRestarts}{ev}");
+        _g0 = g0; _g1 = g1; _g2 = g2; _pause = pause; UpdMs = 0; FullUpdMs = 0; BatchRestarts = 0;
     }
 }

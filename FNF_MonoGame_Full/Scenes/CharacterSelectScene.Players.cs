@@ -81,7 +81,7 @@ public partial class CharacterSelectScene
                           : gfPath.Equals("charSelect/neneChill", StringComparison.OrdinalIgnoreCase) ? "pico" : null;
             if (baseGf != null)
                 ss = SpriteSheet.Load(Game, "menus/character_select/" + baseGf + "/spectator", preRenderComposites: true,
-                    preRenderFilter: new[] { "Enter", "IdleLeft", "IdleRight", "Confirm", "Cancel", "Exit" }, deferComposites: true, applyStageInstanceTransform: true);
+                    preRenderFilter: new[] { "Enter", "IdleLeft", "IdleRight", "Confirm", "Cancel", "Exit" }, deferComposites: true, applyStageInstanceTransform: true, swfMode: true);
             else
                 ss = LoadChillSheet(gfPath, SparrowSpectatorFeet, SparrowSpectatorBox);
             if (ss != null)
@@ -114,7 +114,7 @@ public partial class CharacterSelectScene
         string dir = Assets.ResolveDirectory(img);
         if (dir != null && global::FNF_MonoGame.Engine.FsCI.FileExists(Path.Combine(dir, "Animation.json")))
         {
-            var sheet = SpriteSheet.Load(Game, img, preRenderComposites: true, deferComposites: true, applyStageInstanceTransform: true);
+            var sheet = SpriteSheet.Load(Game, img, preRenderComposites: true, deferComposites: true, applyStageInstanceTransform: true, swfMode: true);
             if (sheet != null) { AliasChillAnims(sheet); Console.WriteLine($"[CharSelect] {assetPath}: atlas [{string.Join(",", sheet.RawCompositeData.Keys)}]"); return sheet; }
         }
         string name = Path.GetFileName(assetPath.TrimEnd('/'));

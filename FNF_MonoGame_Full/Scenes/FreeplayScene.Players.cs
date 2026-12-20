@@ -56,7 +56,7 @@ public partial class FreeplayScene
             string dir = Assets.ResolveDirectory(path);
             if (dir != null && global::FNF_MonoGame.Engine.FsCI.FileExists(Path.Combine(dir, "Animation.json")))
             {
-                sheet = SpriteSheet.Load(Game, path, preRenderComposites: true, preRenderFilter: anims.Select(x => x.prefix).ToArray());
+                sheet = SpriteSheet.Load(Game, path, preRenderComposites: true, preRenderFilter: anims.Select(x => x.prefix).ToArray(), swfMode: true);
                 atlas = sheet != null;
             }
             else if (Assets.ResolvePath(path + ".xml") != null)

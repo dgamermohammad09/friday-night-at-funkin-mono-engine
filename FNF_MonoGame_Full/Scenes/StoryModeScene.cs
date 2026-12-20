@@ -222,7 +222,10 @@ public partial class StoryModeScene : Scene
         UpdateHighScore();
     }
 
-    private int TitleH(int i) => _weekBanners.TryGetValue(_weeks[i].Id, out var t) && t != null && t != Assets.Pixel ? t.Height : 70;
+    // LevelTitle (FlxSpriteGroup) height = title + the hidden lock sprite at y 0 (invisible members still count):
+    // max(title.height, lock 92) -> tutorial (82 px) spaces the next title by 92 + 20 like the original
+    private int TitleH(int i) => Math.Max(_weekBanners.TryGetValue(_weeks[i].Id, out var t) && t != null && t != Assets.Pixel ? t.Height : 70,
+        _lockTex != null && _lockTex != Assets.Pixel ? _lockTex.Height : 92);
 
     private void RepositionTitles()
     {
@@ -307,7 +310,7 @@ public partial class StoryModeScene : Scene
                     if (w.Songs.Count > 0)
                     {
                         Audio.StopMusic(); PlayScene.ResetStoryCampaign(w.Name); // StoryMenuState: talliesLevel reset + campaignTitle
-                        Game.Scenes.ChangeScene(new PlayScene(PsychStoryParams(w) ?? PlayStateParams.ForStoryMode(w.Songs[0], CurDiff, w.Songs, 0, w.Id, 0)));
+                        PlayScene.SwitchToSong(Game.Scenes, PsychStoryParams(w) ?? PlayStateParams.ForStoryMode(w.Songs[0], CurDiff, w.Songs, 0, w.Id, 0)); // LoadingState.loadPlayState right after the 0.2 s camera fade (no extra port fade)
                     }
                 }
             }
@@ -737,7 +740,7 @@ public partial class StoryModeScene : Scene
             if (_weekBanners.TryGetValue(_weeks[i].Id, out var banner) && banner != null && banner != Assets.Pixel)
             {
                 float x = (int)((FNFGame.SCREEN_WIDTH - banner.Width) / 2f);
-                sb.Draw(banner, new Vector2(x, (float)Math.Floor(y)), col);
+                sb.Draw(banner, new Vector2(x, (float)Math.Round(y)), col);   // smoothLerpPrecision never reaches the target (479.99..): round, flixel draws sub-pixel
             }
             else if (!_weeks[i].IsPsych) AtlasText.Bold?.DrawCentered(sb, _weeks[i].Name, y, col.A / 255f, _time);
         }

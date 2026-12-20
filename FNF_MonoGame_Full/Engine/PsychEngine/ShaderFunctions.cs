@@ -17,6 +17,10 @@ public static class ShaderFunctions
     /// <summary>Object tag -> its shader instance (drawn by PlayScene.PsychShaders.cs).</summary>
     public static Dictionary<string, RuntimeShader> SpriteShaders { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>PlayState.createRuntimeShader(name): a new FlxRuntimeShader instance of shaders/name.frag (null when missing).</summary>
+    public static RuntimeShader NewInstance(string name)
+        => InitShader(name) && _protos.TryGetValue(name, out var p) && p.Effect != null ? p.Instantiate(FNFGame.Instance.GraphicsDevice) : null;
+
     public static RuntimeShader GetForSprite(string tag)
         => tag != null && SpriteShaders.TryGetValue(tag, out var fx) ? fx : null;
 

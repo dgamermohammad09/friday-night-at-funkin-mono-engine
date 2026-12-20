@@ -185,7 +185,7 @@ public partial class OptionsScene
             case 6: _prefPage = 4; _skinCache = null; _prefItems = BuildPsychPage(4); OpenPrefPage(); break;
             case 7: Game.Scenes.ChangeScene(new ModsScene()); break;
             case 8: _inSaveData = true; _prefIndex = 0; break;
-            default: Game.Scenes.ChangeScene(new MainMenuScene()); break;
+            default: Game.Scenes.ChangeScene(ExitScene()); break;
         }
     }
     private void OpenPrefPage() { _inSubMenu = true; _prefIndex = 0; _prefToggleTime = new float[_prefItems.Count]; }
@@ -207,7 +207,7 @@ public partial class OptionsScene
             OpenCat(_categoryIndex);
             return;
         }
-        if (Input.BackPressed) { Audio.PlaySound("cancelMenu"); Game.Scenes.ChangeScene(new MainMenuScene()); }
+        if (Input.BackPressed) { Audio.PlaySound("cancelMenu"); Game.Scenes.ChangeScene(ExitScene()); }
     }
 
     /// <summary>Mouse on preference rows: hover selects, click = confirm (toggle / action) or +1 on values, wheel = scroll.</summary>

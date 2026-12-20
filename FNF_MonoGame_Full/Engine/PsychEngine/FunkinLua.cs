@@ -73,6 +73,29 @@ public class FunkinLua
             conv.SetScriptToClrCustomConversion(dt, typeof(float), _ => 0f);
             conv.SetScriptToClrCustomConversion(dt, typeof(double), _ => 0d);
         }
+        // A numeric Lua string passed to a Float/Int callback argument works natively (Light.lua
+        // doTweenAlpha('flTw','flash',0,v1) with the event value '2'; camHUDalpha with '0','1'). MoonSharp threw
+        // "cannot convert a string to a clr type System.Double" and the tween never ran (white flash stayed).
+        // Non-numeric strings return null -> MoonSharp's default conversion error, as before.
+        conv.SetScriptToClrCustomConversion(DataType.String, typeof(double), v => LuaStrToNumber(v.String) is double d ? d : null);
+        conv.SetScriptToClrCustomConversion(DataType.String, typeof(float), v => LuaStrToNumber(v.String) is double d ? (float)d : null);
+        conv.SetScriptToClrCustomConversion(DataType.String, typeof(int), v => LuaStrToNumber(v.String) is double d ? (int)d : null);
+        conv.SetScriptToClrCustomConversion(DataType.String, typeof(long), v => LuaStrToNumber(v.String) is double d ? (long)d : null);
+    }
+
+    /// <summary>Lua tonumber() on a string: trimmed decimal / 0x hex, null when not a number.</summary>
+    public static double? LuaStrToNumber(string s)
+    {
+        if (s == null) return null;
+        s = s.Trim();
+        if (s.Length == 0) return null;
+        bool neg = s.StartsWith("-");
+        string h = neg ? s.Substring(1) : s;
+        if (h.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(h.Substring(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out long hv))
+            return neg ? -hv : hv;
+        if (double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double d)) return d;
+        return null;
     }
 
     public FunkinLua(PlayScene game, string scriptPath)
@@ -86,7 +109,30 @@ public class FunkinLua
         RunningScripts.Add(this);
         RegisterAllCallbacks();
         SetPresetVariables();
+        try { _lua.DoString(LuaJitCompat, null, "luajit_compat"); } catch (Exception e) { Console.WriteLine($"[FUNKIN-LUA] compat: {e.Message}"); }
     }
+
+    /// <summary>Psych runs scripts on LuaJIT (Lua 5.1 API + LuaJIT 'bit'); MoonSharp is 5.2: add the 5.1 names mods still call
+    /// (table.getn in Taro's modchart template, bit.band ...). Only fills names that are missing.</summary>
+    private const string LuaJitCompat = @"
+if table.getn == nil then table.getn = function(t) return #t end end
+if table.setn == nil then table.setn = function() end end
+if table.maxn == nil then table.maxn = function(t) local m = 0 for k in pairs(t) do if type(k) == 'number' and k > m then m = k end end return m end end
+if math.pow == nil then math.pow = function(a, b) return a ^ b end end
+if math.mod == nil then math.mod = math.fmod end
+if math.log10 == nil then math.log10 = function(x) return math.log(x, 10) end end
+if math.ldexp == nil then math.ldexp = function(m, e) return m * 2 ^ e end end
+if string.gfind == nil then string.gfind = string.gmatch end
+if unpack == nil then unpack = table.unpack end
+if loadstring == nil then loadstring = load end
+if bit == nil and bit32 ~= nil then
+  local function s(x) x = x % 4294967296 if x >= 2147483648 then x = x - 4294967296 end return x end
+  bit = { tobit = function(x) return s(x) end,
+    band = function(...) return s(bit32.band(...)) end, bor = function(...) return s(bit32.bor(...)) end,
+    bxor = function(...) return s(bit32.bxor(...)) end, bnot = function(x) return s(bit32.bnot(x)) end,
+    lshift = function(x, n) return s(bit32.lshift(x, n)) end, rshift = function(x, n) return s(bit32.rshift(x, n)) end,
+    arshift = function(x, n) return s(bit32.arshift(x, n)) end }
+end";
 
     public bool Load()
     {
@@ -121,9 +167,20 @@ public class FunkinLua
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[FUNKIN-LUA] {funcName} error in {ScriptName}: {(ex as InterpreterException)?.DecoratedMessage ?? ex.Message}");
+            LogCallError(funcName, (ex as InterpreterException)?.DecoratedMessage ?? ex.Message);
         }
         return DynValue.Nil;
+    }
+
+    // A broken onUpdate/onUpdatePost fails every frame (Golden Apple tiempoysongname.lua: 18k identical lines per song
+    // through the log writer). Same error again: logged on the 1st-3rd, 100th, 1000th... occurrence with its count.
+    private readonly Dictionary<string, int> _errCounts = new();
+    private void LogCallError(string funcName, string msg)
+    {
+        string key = funcName + "|" + msg;
+        _errCounts.TryGetValue(key, out int n); _errCounts[key] = ++n;
+        if (n <= 3 || n == 100 || n == 1000 || n == 10000 || n % 100000 == 0)
+            Console.WriteLine($"[FUNKIN-LUA] {funcName} error in {ScriptName}: {msg}{(n > 3 ? $" (x{n})" : "")}");
     }
 
     /// <summary>FunkinLua.addLocalCallback (HScript createCallback): a callback only this script sees.</summary>
@@ -457,13 +514,15 @@ public class FunkinLua
         _lua.Globals["makeLuaSprite"] = (Action<string, string, double, double>)((tag, image, x, y) =>
         {
             if (string.IsNullOrEmpty(tag)) return;
+            _game?.PsychDestroyLuaObject(tag); // LuaUtils.destroyObject(tag)
             // Psych Engine creates the sprite even when the image is missing;
             // the script can call makeGraphic later to fill it.
             Texture2D tex = null;
             if (!string.IsNullOrEmpty(image))
             {
                 string fullPath = $"images/{image}";
-                string resolved = _game.AssetManager?.ResolvePath(fullPath + ".png");
+                string resolved = _game.AssetManager?.ResolvePath(fullPath + ".png")
+                    ?? _game.AssetManager?.ResolvePath("images/psych/" + image + ".png"); // Psych assets/shared/images (num0-9...)
                 if (resolved == null)
                 {
                     Console.WriteLine($"[FUNKIN-LUA] makeLuaSprite: image not found: {fullPath} (creating empty sprite)");
@@ -472,7 +531,7 @@ public class FunkinLua
                 {
                     try
                     {
-                        tex = Texture2D.FromFile(FNFGame.Instance.GraphicsDevice, global::FNF_MonoGame.Engine.FsCI.Fix(resolved));
+                        tex = LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); // Paths.image: cached graphic, no re-decode per call
                     }
                     catch (Exception ex)
                     {
@@ -485,7 +544,8 @@ public class FunkinLua
                 Name = tag, Texture = tex, X = (float)x, Y = (float)y,
                 ScaleX = 1f, ScaleY = 1f, Alpha = 1f,
                 ScrollX = 1f, ScrollY = 1f, ZIndex = 0, Blend = null,
-                PsychOffsetX = 0f, PsychOffsetY = 0f
+                PsychOffsetX = 0f, PsychOffsetY = 0f,
+                PsychAntialiasing = ClientPrefs.Data.Antialiasing // ModchartSprite: antialiasing = ClientPrefs.data.antialiasing
             };
             MusicBeatState.Variables[tag] = sprites[tag];
         });
@@ -493,11 +553,15 @@ public class FunkinLua
         _lua.Globals["makeAnimatedLuaSprite"] = (Action<string, string, double, double>)((tag, image, x, y) =>
         {
             if (string.IsNullOrEmpty(tag)) return;
+            _game?.PsychDestroyLuaObject(tag); // LuaUtils.destroyObject(tag)
             SpriteSheet sheet = null;
             string fullPath = $"images/{image}";
+            var swSlow = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                sheet = SpriteSheet.Load(FNFGame.Instance, fullPath);
+                sheet = LuaImageCache.GetSheet(fullPath, () => SpriteSheet.Load(FNFGame.Instance, fullPath));
+                if (swSlow.ElapsedMilliseconds > 15) Console.WriteLine($"[LUA-SLOW] makeAnimatedLuaSprite {image}: {swSlow.ElapsedMilliseconds} ms");
+                if (sheet == null && !string.IsNullOrEmpty(image)) sheet = SpriteSheet.Load(FNFGame.Instance, "images/psych/" + image);
                 if (sheet == null)
                     Console.WriteLine($"[FUNKIN-LUA] makeAnimatedLuaSprite: image not found: {fullPath}.png (creating empty sprite)");
             }
@@ -520,15 +584,28 @@ public class FunkinLua
             MusicBeatState.Variables[tag] = sprite;
         });
 
-        _lua.Globals["addAnimationByPrefix"] = (Action<string, string, string, int, bool>)((tag, name, prefix, framerate, loop) =>
+        // Psych signatures: framerate:Float = 24, loop:Bool = true. Lua args are converted like haxe Dynamic: an omitted
+        // framerate/loop takes the default, a non-numeric framerate string (VS Impostor sabotage cutscene.lua passes
+        // '0, 1, 2') does not throw (it aborted the whole onCreate) and plays as 0 fps.
+        static int Fps(DynValue v) => v == null || v.IsNil() ? 24 : v.Type == DataType.Number ? (int)v.Number
+            : v.Type == DataType.String && double.TryParse(v.String, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? (int)d : 0;
+        static bool Loop(DynValue v) => v == null || v.IsNil() || v.CastToBool();
+        static string Str(DynValue v) => v == null || v.IsNil() ? null : v.Type == DataType.String ? v.String : v.CastToString();
+        var addByPrefix = (Action<string, string, string, int, bool>)((tag, name, prefix, framerate, loop) =>
         {
             if (sprites.TryGetValue(tag, out var obj) && obj is ModchartSprite sprite)
                 sprite.AddAnimationByPrefix(name, prefix, framerate, loop);
             else if (obj is PlayScene.StaticStageProp prop && prop.Sheet != null)
                 AddStaticPropAnimationByPrefix(prop, name, prefix, framerate, loop);
         });
+        _lua.Globals["addAnimationByPrefix"] = DynValue.NewCallback((ctx, a) =>
+        {
+            addByPrefix(Str(a.Count > 0 ? a[0] : null), Str(a.Count > 1 ? a[1] : null), Str(a.Count > 2 ? a[2] : null),
+                Fps(a.Count > 3 ? a[3] : null), Loop(a.Count > 4 ? a[4] : null));
+            return DynValue.Nil;
+        });
 
-        _lua.Globals["addAnimationByIndices"] = (Action<string, string, string, string, int, bool>)((tag, name, prefix, indices, framerate, loop) =>
+        var addByIndices = (Action<string, string, string, string, int, bool>)((tag, name, prefix, indices, framerate, loop) =>
         {
             var arr = LuaUtils.StringToIntArray(indices);
             if (sprites.TryGetValue(tag, out var obj) && obj is ModchartSprite sprite)
@@ -536,9 +613,19 @@ public class FunkinLua
             else if (obj is PlayScene.StaticStageProp prop && prop.Sheet != null)
                 AddStaticPropAnimationByIndices(prop, name, prefix, arr, framerate, loop);
         });
+        _lua.Globals["addAnimationByIndices"] = DynValue.NewCallback((ctx, a) =>
+        {
+            var idx = a.Count > 3 ? a[3] : null;
+            string indices = idx == null || idx.IsNil() ? "" : idx.Type == DataType.Table
+                ? string.Join(",", System.Linq.Enumerable.Select(idx.Table.Values, x => x.CastToString())) : idx.CastToString();
+            addByIndices(Str(a.Count > 0 ? a[0] : null), Str(a.Count > 1 ? a[1] : null), Str(a.Count > 2 ? a[2] : null), indices,
+                Fps(a.Count > 4 ? a[4] : null), a.Count > 5 && !a[5].IsNil() && a[5].CastToBool()); // loop:Bool = false
+            return DynValue.Nil;
+        });
 
         _lua.Globals["playAnim"] = (Action<string, string, bool, bool, int>)((tag, name, forced, reverse, startFrame) =>
         {
+            if (sprites.TryGetValue(tag, out var aobj) && aobj is FNF_MonoGame.Scenes.PsychAnimateProp ap) { ap.Play(name, forced, reverse, startFrame); return; } // ModchartAnimateSprite.playAnim
             if (sprites.TryGetValue(tag, out var obj) && obj is ModchartSprite sprite)
             {
                 sprite.PlayAnim(name, forced, reverse, startFrame);
@@ -558,12 +645,18 @@ public class FunkinLua
             if (!sprites.TryGetValue(tag, out var propObj) || propObj is not PlayScene.StaticStageProp prop) return;
             try
             {
+                var swSlow = System.Diagnostics.Stopwatch.StartNew();
                 var tex = new Texture2D(FNFGame.Instance.GraphicsDevice, width, height);
                 var data = new Color[width * height];
-                Color c = ParseHexColor(color);
+                Color c = PsychColorFromString(color);   // makeGraphic(..., CoolUtil.colorFromString(color)): names, #RRGGBB, #AARRGGBB
                 for (int i = 0; i < data.Length; i++) data[i] = c;
                 tex.SetData(data);
+                if (swSlow.ElapsedMilliseconds > 15) Console.WriteLine($"[LUA-SLOW] makeGraphic {tag} {width}x{height}: {swSlow.ElapsedMilliseconds} ms");
                 prop.Texture = tex;
+                // FlxSprite.makeGraphic replaces frames: resetHelpers -> width/height = the new graphic size (unscaled),
+                // origin re-centred, animations gone (a panel loaded + setGraphicSize'd before kept its 1920x1080 hitbox).
+                prop.Sheet = null; prop.SourceRect = null; prop.Animations = null; prop.CurrentAnimation = null;
+                prop.PsychHitW = width; prop.PsychHitH = height; prop.PsychOriginX = prop.PsychOriginY = null; prop.PsychGridFrames = null;
             }
             catch (Exception ex)
             {
@@ -636,6 +729,11 @@ public class FunkinLua
                 prop.ScrollX = (float)scrollX;
                 prop.ScrollY = (float)scrollY;
             }
+            else if (_game?.ResolvePsychObject(tag) is LuaText lt) // game.getLuaObject / getObjectDirectly: any FlxObject (texts too)
+            {
+                lt.ScrollFactorX = (float)scrollX;
+                lt.ScrollFactorY = (float)scrollY;
+            }
         });
 
         _lua.Globals["setObjectCamera"] = (Action<string, string>)((tag, cam) =>
@@ -707,6 +805,17 @@ public class FunkinLua
     }
 
     /// <summary>flixel FlxColor.fromString: '0x'/'#' + 6 (opaque) or 8 (ARGB) hex digits, or a colour name; null otherwise.</summary>
+    /// <summary>Psych CoolUtil.colorFromString: strip tabs/newlines, '0x..' -> last 6 digits, FlxColor.fromString(c) ?? fromString('#' + c) ?? WHITE.</summary>
+    public static Color PsychColorFromString(string color)
+    {
+        string c = (color ?? "").Replace("\t", "").Replace("\n", "").Replace("\r", "").Trim();
+        if (c.StartsWith("0x", StringComparison.Ordinal)) c = c.Substring(Math.Max(0, c.Length - 6));
+        var d = FlxColorFromString(c);
+        if (d.IsNil()) d = FlxColorFromString("#" + c);
+        uint v = d.IsNil() ? 0xFFFFFFFFu : unchecked((uint)(long)d.Number);
+        return new Color((byte)(v >> 16), (byte)(v >> 8), (byte)v, (byte)(v >> 24));
+    }
+
     public static DynValue FlxColorFromString(string str)
     {
         if (str == null) return DynValue.Nil;
@@ -951,7 +1060,7 @@ public class FunkinLua
         prop.AnimPlaying = true;
         prop.CurrentFrame = reverse ? Math.Max(0, anim.FrameRects.Count - 1 - startFrame) : Math.Max(0, startFrame);
         prop.SourceRect = anim.FrameRects[prop.CurrentFrame];
-        prop.Texture = prop.Sheet?.Texture;
+        prop.Texture = prop.Sheet?.Texture ?? prop.Texture; // loadGraphic grid sprites have no sheet
     }
 
     private static SpriteFrame FindFrame(SpriteSheet sheet, string prefix, int index)
@@ -1218,7 +1327,7 @@ public class FunkinLua
             {
                 string resolved = _game?.AssetManager?.ResolvePath($"images/{image}.png");
                 if (resolved != null)
-                    Texture2D.FromFile(FNFGame.Instance.GraphicsDevice, global::FNF_MonoGame.Engine.FsCI.Fix(resolved))?.Dispose();
+                    LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); // Psych precacheImage keeps the graphic in the Paths cache
             }
             catch (Exception ex) { Console.WriteLine($"[FUNKIN-LUA] precacheImage failed: {ex.Message}"); }
         });
@@ -1320,7 +1429,13 @@ public class FunkinLua
                 for (int i = 1; i < args.Count; i++)
                     hargs[i - 1] = args[i].ToObject();
             }
-            try { return DynValue.FromObject(ctx.GetScript(), _hscript.CallHaxeFunction(func, hargs)); }
+            try
+            {
+                var r = _hscript.CallHaxeFunction(func, hargs);
+                // Psych: (retVal != null && !LuaUtils.isLuaSupported(retVal)) ? null : retVal (quadMotionTween returned an FlxTween)
+                if (r == null || !(r is string || r is bool || r is int || r is long || r is float || r is double)) return DynValue.Nil;
+                return DynValue.FromObject(ctx.GetScript(), r);
+            }
             catch (Exception ex) { Console.WriteLine($"[FUNKIN-LUA] runHaxeFunction error: {ex.Message}"); return DynValue.Nil; }
         });
 
@@ -1330,8 +1445,9 @@ public class FunkinLua
             string fullName = string.IsNullOrEmpty(libName) ? className : $"{libName}.{className}";
             object imported = ReflectionFunctions.GetClassInstance(fullName)
                 ?? ReflectionFunctions.GetClassInstance(className)
-                ?? new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            _hscript.SetVariable(className, imported);
+                ?? (object)null;
+            if (imported != null) _hscript.SetVariable(className, imported);
+            else _hscript.SetVariableIfMissing(className, new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase));   // keep preset stand-ins (ShaderFilter, FlxG, ...)
         });
 
         _lua.Globals["version"] = "0.6.3";
@@ -1357,9 +1473,9 @@ public class FunkinLua
             string want = scriptFile.Replace('\\', '/');
             string resolved = ResolveLuaPath(scriptFile);
             foreach (var s in RunningScripts)
-                if (s.ScriptName.Equals(scriptFile, StringComparison.OrdinalIgnoreCase)
+                if (SamePath(s.ScriptName, scriptFile)
                     || PlayScene.PsychRelPath(s.ScriptName).Equals(want, StringComparison.OrdinalIgnoreCase)
-                    || (resolved != null && s.ScriptName.Equals(resolved, StringComparison.OrdinalIgnoreCase)))
+                    || (resolved != null && SamePath(s.ScriptName, resolved)))
                     return true;
             return false;
         });
@@ -1369,8 +1485,12 @@ public class FunkinLua
             string resolved = ResolveLuaPath(luaFile);
             if (resolved != null && global::FNF_MonoGame.Engine.FsCI.FileExists(resolved))
             {
+                // FunkinLua.addLuaScript: skip a script already running (ignoreAlreadyRunning = false); new FunkinLua()
+                // runs the file and calls onCreate right away
+                foreach (var s in RunningScripts)
+                    if (!s.Closed && SamePath(s.ScriptName, resolved)) return;
                 var newScript = new FunkinLua(_game, resolved);
-                newScript.Load();
+                if (newScript.Load()) newScript.Call("onCreate");
             }
         });
 
@@ -1379,7 +1499,7 @@ public class FunkinLua
             string resolved = ResolveLuaPath(luaFile);
             if (resolved == null) return;
             foreach (var s in RunningScripts.ToArray())
-                if (s.ScriptName.Equals(resolved, StringComparison.OrdinalIgnoreCase))
+                if (SamePath(s.ScriptName, resolved))
                     s.Stop();
         });
 
@@ -1391,12 +1511,21 @@ public class FunkinLua
             string funcName = args[1].String;
             string resolved = ResolveLuaPath(luaFile);
             if (resolved == null) return DynValue.Nil;
-            object[] callArgs = new object[args.Count - 2];
-            for (int i = 2; i < args.Count; i++) callArgs[i - 2] = args[i].ToObject();
+            // FunkinLua callScript(luaFile, funcName, ?args:Array<Dynamic>): the args table is converted to a Haxe array and
+            // spread into the call (WeekEnd 1 nene.lua: callScript('characters/abot-speaker', 'createSpeaker', {'nene', 0, 0})).
+            // Passing the caller's Table itself failed ("resources owned by different scripts").
+            var argList = new List<object>();
+            if (args.Count > 2 && args[2].Type == DataType.Table)
+            {
+                var t = args[2].Table;
+                for (int i = 1; i <= t.Length; i++) { var v = t.Get(i); argList.Add(v.Type == DataType.Table ? null : v.ToObject()); }
+            }
+            else for (int i = 2; i < args.Count; i++) argList.Add(args[i].Type == DataType.Table ? null : args[i].ToObject());
+            object[] callArgs = argList.ToArray();
             foreach (var s in RunningScripts)
             {
-                if (s.Closed || !s.ScriptName.Equals(resolved, StringComparison.OrdinalIgnoreCase)) continue;
-                try { return s.Call(funcName, callArgs); }
+                if (s.Closed || !SamePath(s.ScriptName, resolved)) continue;
+                try { return CrossScriptValue(s.Call(funcName, callArgs)); }
                 catch (Exception ex) { Console.WriteLine($"[FUNKIN-LUA] callScript error: {ex.Message}"); }
             }
             return DynValue.Nil;
@@ -1448,12 +1577,45 @@ public class FunkinLua
         });
     }
 
+    /// <summary>Script identity for callScript/isRunning/removeLuaScript: same file whatever the separators/relative form
+    /// ('mods\\Tabi/scripts/cutscene.lua' vs the full path the script was loaded from).</summary>
+    private static DynValue CrossScriptValue(DynValue r)
+    {
+        // FunkinLua.call: a nil result becomes Function_Continue. The callee's DynValue belongs to another MoonSharp
+        // Script: handing it back threw 'resources owned by different scripts' in the caller and aborted the calling
+        // callback (the line after callScript never ran). Copy primitives; tables are not shared.
+        if (r == null) return DynValue.NewString("##PSYCHLUA_FUNCTIONCONTINUE");
+        switch (r.Type)
+        {
+            case DataType.Nil: case DataType.Void: return DynValue.NewString("##PSYCHLUA_FUNCTIONCONTINUE");
+            case DataType.Number: return DynValue.NewNumber(r.Number);
+            case DataType.String: return DynValue.NewString(r.String);
+            case DataType.Boolean: return DynValue.NewBoolean(r.Boolean);
+            case DataType.Tuple: return r.Tuple != null && r.Tuple.Length > 0 ? CrossScriptValue(r.Tuple[0]) : DynValue.NewString("##PSYCHLUA_FUNCTIONCONTINUE");
+            default: return DynValue.Nil;
+        }
+    }
+
+    private static bool SamePath(string a, string b)
+    {
+        if (a == null || b == null) return false;
+        if (a.Equals(b, StringComparison.OrdinalIgnoreCase)) return true;
+        try { return Path.GetFullPath(a).Equals(Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
     private string ResolveLuaPath(string luaFile)
     {
         if (string.IsNullOrEmpty(luaFile)) return null;
 
         // Try direct path
         if (global::FNF_MonoGame.Engine.FsCI.FileExists(luaFile)) return luaFile;
+
+        // FunkinLua.findScript: '.lua' appended, then Paths.getPath = mod folders (addLuaScript('characters/abot-speaker')
+        // from WeekEnd 1's nene.lua was never loaded, so A-Bot was missing)
+        string withExt = luaFile.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ? luaFile : luaFile + ".lua";
+        string modScript = PsychMods.ModFolders(withExt);
+        if (modScript != null && global::FNF_MonoGame.Engine.FsCI.FileExists(modScript)) return modScript;
 
         // Try relative to script location
         string dir = Path.GetDirectoryName(ScriptName);
@@ -1489,9 +1651,11 @@ public class FunkinLua
 
     private void RegisterTextCallbacks()
     {
-        _lua.Globals["makeLuaText"] = (Action<string, string, double, double, double>)((tag, text, width, x, y) =>
+        // width: DynValue - Golden Apple creditos.lua passes songName:gsub(...) (string) there; hxcpp casts a non-number to Int 0
+        _lua.Globals["makeLuaText"] = (Action<string, string, DynValue, double, double>)((tag, text, widthV, x, y) =>
         {
             if (string.IsNullOrEmpty(tag)) return;
+            double width = widthV != null && widthV.Type == DataType.Number ? widthV.Number : 0;
             _game?.MakeLuaText(tag, text ?? "", (float)width, (float)x, (float)y);
         });
 
@@ -1525,9 +1689,9 @@ public class FunkinLua
             _game?.SetTextColor(tag, color);
         });
 
-        _lua.Globals["setTextBorder"] = (Action<string, double, DynValue>)((tag, size, color) =>
+        _lua.Globals["setTextBorder"] = (Action<string, double, DynValue, DynValue>)((tag, size, color, style) =>
         {
-            _game?.SetTextBorder(tag, size, color);
+            _game?.SetTextBorder(tag, size, color, style);
         });
 
         _lua.Globals["setTextAlignment"] = (Action<string, string>)((tag, alignment) =>
@@ -1632,5 +1796,69 @@ public class FunkinLua
             "gf" or "girlfriend" => _game?.Girlfriend,
             _ => _game?.Boyfriend
         };
+    }
+}
+
+/// <summary>
+/// Psych Paths.image cache for plain Lua/stage-object graphics (makeLuaSprite, loadGraphic, precacheImage, Psych 1.0
+/// stage objects). Psych decodes an image once per song and every later makeLuaSprite of the same file reuses the
+/// FlxGraphic; the port decoded the PNG from disk on EVERY call (big images spawned mid-song = 0.1-1 s freezes, and
+/// precacheImage decoded + disposed, so it precached nothing). Textures come from SpriteSheetTextureCache (one ref per
+/// song), released at PlayScene.Unload so they stay in the idle LRU for a retry. FNF_LUAIMGCACHE=0 = old behaviour.
+/// </summary>
+public static class LuaImageCache
+{
+    private static readonly Dictionary<string, Texture2D> _tex = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly bool _off = Environment.GetEnvironmentVariable("FNF_LUAIMGCACHE") == "0";
+
+    public static Texture2D Get(string fullPath)
+    {
+        if (string.IsNullOrEmpty(fullPath)) return null;
+        var gd = FNFGame.Instance.GraphicsDevice;
+        if (_off) return Texture2D.FromFile(gd, fullPath);
+        lock (_tex)
+        {
+            if (_tex.TryGetValue(fullPath, out var t) && t != null && !t.IsDisposed) return t;
+        }
+        var tex = SpriteSheetTextureCache.Acquire(gd, fullPath);
+        lock (_tex)
+        {
+            if (_tex.TryGetValue(fullPath, out var t2) && t2 != null && !t2.IsDisposed) { if (!SpriteSheetTextureCache.Release(tex)) tex.Dispose(); return t2; }
+            _tex[fullPath] = tex;
+        }
+        return tex;
+    }
+
+    // Parsed Sparrow sheets for makeAnimatedLuaSprite (flixel keeps FlxAtlasFrames on the cached FlxGraphic, so native
+    // never re-parses the XML). Golden Apple notafantasma.lua makes a ghost copy of the singer's sheet on every chord:
+    // a fresh SpriteSheet.Load per ghost = 35-70 ms XML parse each, 0.2-0.5 s hitches in chord runs. ModchartSprite keeps
+    // its animations on the sprite, so the sheet is shared read-only. Atlas (composite) sheets are not shared.
+    private static readonly Dictionary<string, SpriteSheet> _sheets = new(StringComparer.OrdinalIgnoreCase);
+    public static SpriteSheet GetSheet(string key, Func<SpriteSheet> load)
+    {
+        if (_off || string.IsNullOrEmpty(key)) return load();
+        lock (_sheets) if (_sheets.TryGetValue(key, out var c) && c?.Texture != null && !c.Texture.IsDisposed) return c;
+        var sh = load();
+        if (sh != null && sh.Texture != null && sh.Frames.Count > 0 && sh.CompositeAnimations.Count == 0 && sh.PendingComposites.Count == 0)
+            lock (_sheets) _sheets[key] = sh;
+        return sh;
+    }
+
+    public static bool Contains(string fullPath) { lock (_tex) return _tex.TryGetValue(fullPath ?? "", out var t) && t != null && !t.IsDisposed; }
+
+    /// <summary>Song unloaded: hand every texture back to the shared cache (idle LRU; a non-shared one is disposed).</summary>
+    public static void ReleaseAll()
+    {
+        lock (_tex)
+        {
+            foreach (var t in _tex.Values)
+                if (t != null && !t.IsDisposed && !SpriteSheetTextureCache.Release(t)) t.Dispose();
+            _tex.Clear();
+        }
+        lock (_sheets)
+        {
+            foreach (var sh in _sheets.Values) sh?.Dispose();
+            _sheets.Clear();
+        }
     }
 }

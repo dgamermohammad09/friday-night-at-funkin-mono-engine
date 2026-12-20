@@ -31,6 +31,9 @@ public static class NoteStyles
     {
         var l = new List<string> { Arrows, Buttons };
         for (int i = 0; i < ControllerNoteSkin.StyleNames.Length; i++) if (i + 1 != ControllerNoteSkin.DefaultStyle) l.Add(ControllerNoteSkin.StyleNames[i]);
+        // PlayStation versions as their own rows (default style first)
+        l.Add(ControllerNoteSkin.PsStyleNames[ControllerNoteSkin.DefaultStyle - 1]);
+        for (int i = 0; i < ControllerNoteSkin.PsStyleNames.Length; i++) if (i + 1 != ControllerNoteSkin.DefaultStyle) l.Add(ControllerNoteSkin.PsStyleNames[i]);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "default" };
         void Scan(string dir)
         {
@@ -66,7 +69,8 @@ public static class NoteStyles
     {
         get
         {
-            if (HighscoreManager.NoteSkinButtonsSelected) return ControllerNoteSkin.StyleNames[ControllerNoteSkin.Style - 1];
+            if (HighscoreManager.NoteSkinButtonsSelected)
+                return (HighscoreManager.Data.NoteSkinButtonSet == "ps" ? ControllerNoteSkin.PsStyleNames : ControllerNoteSkin.StyleNames)[ControllerNoteSkin.Style - 1];
             ClientPrefs.EnsureLoaded();
             string s = ClientPrefs.Data.NoteSkin;
             return string.IsNullOrWhiteSpace(s) || s.Equals("Default", StringComparison.OrdinalIgnoreCase) ? Arrows : s;
@@ -80,7 +84,7 @@ public static class NoteStyles
         var d = HighscoreManager.Data;
         d.NoteSkinChosen = true;
         d.NoteSkinButtons = IsButtons(v);
-        if (d.NoteSkinButtons) d.NoteSkinButtonStyle = ButtonStyle(v);
+        if (d.NoteSkinButtons) { d.NoteSkinButtonStyle = ButtonStyle(v); d.NoteSkinButtonSet = ControllerNoteSkin.IsPsName(v) ? "ps" : "xbox"; }
         ClientPrefs.Data.NoteSkin = d.NoteSkinButtons || v == Arrows || string.IsNullOrWhiteSpace(v) ? "Default" : v;
     }
 

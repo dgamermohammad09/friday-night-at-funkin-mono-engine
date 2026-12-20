@@ -79,9 +79,8 @@ public partial class TitleScene : Scene
         LoadWackyText();
 
         // Play menu music (playMenuMusic: fade 0 -> 1 over 4 s when no music was playing, e.g. after AttractState)
-        bool hadMusic = Audio.MusicPlaying;
-        Audio.PlayMusic("music/freakyMenu", true);
-        if (!hadMusic) Audio.FadeIn(4f, 0f, Audio.MusicVolume);
+        // TitleState.create: the first time (not initialized) startIntro() (music + intro) runs after a 1 s FlxTimer
+        if (s_initialized) StartIntroMusic(); else _introDelay = 1f;
         LoadTitleExtras();
 
         // If we already saw the intro this session, skip straight to the title screen
@@ -95,6 +94,14 @@ public partial class TitleScene : Scene
         {
             s_initialized = true;
         }
+    }
+
+    private float _introDelay;
+    private void StartIntroMusic()
+    {
+        bool hadMusic = Audio.MusicPlaying;
+        Audio.PlayMusic("music/freakyMenu", true);
+        if (!hadMusic) Audio.FadeIn(4f, 0f, Audio.MusicVolume);
     }
 
     private void LoadWackyText()
@@ -138,6 +145,7 @@ public partial class TitleScene : Scene
     public override void Update(GameTime gameTime)
     {
         float delta = (float)gameTime.ElapsedGameTime.TotalSeconds;
+        if (_introDelay > 0f) { _introDelay -= delta; if (_introDelay > 0f) return; StartIntroMusic(); }
 
         if (UpdateTitleExtras(delta)) return; // attract timer, hue keys, cheat code (may restart the music)
         // Track song position via audio manager
@@ -357,6 +365,14 @@ public partial class TitleScene : Scene
     // with offset = -280 + i * 60 per line
     private void DrawIntroText(SpriteBatch spriteBatch)
     {
+        // TitleState.createCoolText/addMoreText: new AtlasText(0, 0, text, BOLD); screenCenter(X); y += i * 60 + 200
+        var atlasBold = FNF_MonoGame.Engine.AtlasText.Bold;
+        if (atlasBold != null)
+        {
+            for (int i = 0; i < _introLines.Count; i++)
+                atlasBold.DrawCentered(spriteBatch, _introLines[i], 200f + i * 60f, 1f, (float)_songPosition);   // bold letters loop their idle anim
+            return;
+        }
         var alphabetFont = AlphabetFont.Bold;
         if (alphabetFont != null)
         {
@@ -390,6 +406,8 @@ public partial class TitleScene : Scene
     private void DrawNGLogo(SpriteBatch spriteBatch)
     {
         if (_ngLogo == null || _ngLogo == Assets.Pixel) return;
+        // setGraphicSize + updateHitbox (TitleState: ngSpr.updateHitbox() after credGroup.add) -> the scaled logo's
+        // top-left sits at (screenCenter X, FlxG.height * 0.52); verified vs the original (yellow bbox y 389)
         float scale = 0.8f;
         int w = (int)(_ngLogo.Width * scale);
         int h = (int)(_ngLogo.Height * scale);

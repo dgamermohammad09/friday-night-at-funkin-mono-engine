@@ -12,6 +12,53 @@ namespace FNF_MonoGame.Engine;
 /// Elsewhere a missing path is resolved segment by segment ignoring case (and '\' is treated as a separator).</summary>
 public static class FsCI
 {
+    /// <summary>Custom assets ADD ON TOP (GAME FILES screen): files in Content/_custom/files replace the same Content
+    /// files while Content/_custom/enabled.txt exists. Built once (and on <see cref="Reload"/>); a lookup is a prefix check
+    /// plus one dictionary hit.</summary>
+    public static class Overlay
+    {
+#if XBOX_UWP
+        public static string ContentDir => Path.Combine(AssetManager.GameRoot, "Content");   // LocalState\Content (the package is read-only)
+#else
+        public static string ContentDir => Path.Combine(AppContext.BaseDirectory, "Content");
+#endif
+        public static string Root => Path.Combine(ContentDir, "_custom", "files");
+        public static string EnabledMarker => Path.Combine(ContentDir, "_custom", "enabled.txt");
+        private static Dictionary<string, string> _map;
+        private static string _prefix;
+        private static bool _loaded;
+        public static bool Installed => Directory.Exists(Root);
+        public static bool Enabled => File.Exists(EnabledMarker);
+        public static int Count { get { if (!_loaded) Load(); return _map?.Count ?? 0; } }
+        public static bool Active { get { if (!_loaded) Load(); return _map != null; } }
+
+        public static void Reload() { _loaded = false; _map = null; Load(); }
+
+        private static void Load()
+        {
+            _loaded = true;
+            try
+            {
+                if (!File.Exists(EnabledMarker) || !Directory.Exists(Root)) return;
+                var m = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string root = Root;
+                foreach (var f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                    m[f.Substring(root.Length + 1).Replace('\\', '/')] = f;
+                _prefix = ContentDir.Replace('\\', '/').TrimEnd('/') + "/";
+                _map = m.Count > 0 ? m : null;
+                Console.WriteLine($"[CUSTOM] {m.Count} custom files on top of the game files");
+            }
+            catch (Exception e) { Console.WriteLine("[CUSTOM] overlay: " + e.Message); }
+        }
+
+        public static string Map(string path)
+        {
+            string p = path.Replace('\\', '/');
+            if (!p.StartsWith(_prefix, StringComparison.OrdinalIgnoreCase)) return null;
+            return _map.TryGetValue(p.Substring(_prefix.Length), out var o) ? o : null;
+        }
+    }
+
     private static readonly bool Sensitive = Path.DirectorySeparatorChar == '/';
     private static readonly object Lock = new object();
     // dir -> (lower-case name -> real name), refreshed when the directory's write time changes
@@ -27,6 +74,7 @@ public static class FsCI
     {
         if (FileLog != null && !string.IsNullOrEmpty(path))
             lock (Logged) if (Logged.Add(path)) try { File.AppendAllText(FileLog, path + "\n"); } catch { }
+        if (path != null && Overlay.Active) { string o = Overlay.Map(path); if (o != null) return o; }
         if (!Sensitive || string.IsNullOrEmpty(path)) return path;
         string p = path.IndexOf('\\') >= 0 ? path.Replace('\\', '/') : path;
         if (File.Exists(p) || Directory.Exists(p)) return p;

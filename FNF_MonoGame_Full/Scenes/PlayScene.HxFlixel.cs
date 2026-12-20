@@ -18,6 +18,15 @@ public static class HxUtil
         return null;
     }
 
+    /// <summary>Items of a Haxe Array / C# list (empty for null).</summary>
+    public static List<object> ArrayItems(object arr)
+    {
+        var r = new List<object>();
+        if (arr is IRIS::Array<object> a) { for (int i = 0; i < a.length; i++) r.Add(a[i]); }
+        else if (arr is System.Collections.IEnumerable e && !(arr is string)) foreach (var x in e) r.Add(x);
+        return r;
+    }
+
     public static object CallFn(object fn, params object[] args)
     {
         if (fn is IRIS::haxe.lang.Function f) return f.__hx_invokeDynamic(args ?? System.Array.Empty<object>());
@@ -80,23 +89,36 @@ public static class HxUtil
 }
 
 /// <summary>FlxPoint view bound to engine fields (sprite.scale).</summary>
+/// <summary>openfl.filters.ShaderFilter(shader) for camera.setFilters.</summary>
+public sealed class HxShaderFilter
+{
+    public object shader;
+    public HxShaderFilter() { }
+    public HxShaderFilter(object shader) { this.shader = shader; }
+}
+
 public sealed class HxPoint
 {
     private readonly Func<float> _gx, _gy; private readonly Action<float> _sx, _sy;
     public HxPoint(Func<float> gx, Action<float> sx, Func<float> gy, Action<float> sy) { _gx = gx; _sx = sx; _gy = gy; _sy = sy; }
     public float x { get => _gx(); set => _sx(value); }
     public float y { get => _gy(); set => _sy(value); }
-    public HxPoint set(double x = 0, double y = 0) { _sx((float)x); _sy((float)y); return this; }
+    public HxPoint set(double x, double y) { _sx((float)x); _sy((float)y); return this; }
+    public HxPoint set(double x) => set(x, 0);   // FlxPoint.set(X = 0, Y = 0): hscript-iris needs the exact arity
+    public HxPoint set() => set(0, 0);
 }
 
 /// <summary>flixel.FlxCamera created by HScript (extra camera). PlayScene draws its sprites after camGame.</summary>
 public sealed class HxFlxCamera
 {
     public float x, y, angle, alpha = 1f, zoom = 1f;
+    public float width = 1280f, height = 720f; // FlxCamera size: zoom/angle pivot = (width/2, height/2)
     public bool visible = true;
     public object bgColor = 0;
+    /// <summary>FlxCamera.scroll (VS Impostor evilCam copies camGame's scroll every frame): world-space sprites on this camera.</summary>
+    public HxCamScroll scroll = new();
     public HxFlxCamera() { }
-    public HxFlxCamera(double x, double y = 0, double w = 0, double h = 0, double z = 0) { this.x = (float)x; this.y = (float)y; if (z > 0) zoom = (float)z; }
+    public HxFlxCamera(double x, double y = 0, double w = 0, double h = 0, double z = 0) { this.x = (float)x; this.y = (float)y; if (w > 0) width = (float)w; if (h > 0) height = (float)h; if (z > 0) zoom = (float)z; }
     public void flash(object color = null, double duration = 1, object onComplete = null, bool force = false) { }
     public void fade(object color = null, double duration = 1, bool fadeIn = false, object onComplete = null, bool force = false) { }
     public void shake(double intensity = 0.05, double duration = 0.5, object onComplete = null, bool force = true) { }
@@ -105,12 +127,122 @@ public sealed class HxFlxCamera
     public HxFlxCamera copyFrom(object cam) => this;
 }
 
+public sealed class HxCamScroll
+{
+    public float x, y;
+    public HxCamScroll set(double x = 0, double y = 0) { this.x = (float)x; this.y = (float)y; return this; }
+}
+
+/// <summary>flixel.FlxObject (createInstance('camBetterFollow', 'flixel.FlxObject', {x, y, w, h}); camGame.target = it).</summary>
+public sealed class HxFlxObject
+{
+    public float x, y, width, height, angle; public bool visible = true, active = true, exists = true;
+    public HxFlxObject() { }
+    public HxFlxObject(double x) { this.x = (float)x; }
+    public HxFlxObject(double x, double y) { this.x = (float)x; this.y = (float)y; }
+    public HxFlxObject(double x, double y, double w) : this(x, y) { width = (float)w; }
+    public HxFlxObject(double x, double y, double w, double h) : this(x, y) { width = (float)w; height = (float)h; }
+    public HxFlxObject setPosition(double x = 0, double y = 0) { this.x = (float)x; this.y = (float)y; return this; }
+    public void screenCenter() { }
+    public void destroy() { exists = false; }
+}
+
+/// <summary>Haxe anonymous structure / Array parsed from JSON (tjson.TJSON.parse, haxe.Json.parse): Lua gets tables.</summary>
+public sealed class HxJsonObj : Dictionary<string, object> { }
+public sealed class HxJsonArr : List<object> { }
+public static class HxJson
+{
+    public static object parse(string text)
+    {
+        try { return Conv(Newtonsoft.Json.Linq.JToken.Parse(text ?? "null")); } catch (Exception e) { Console.WriteLine($"[HXJSON] parse: {e.Message}"); return null; }
+    }
+    public static string stringify(object v, object replacer = null, string space = null) => Newtonsoft.Json.JsonConvert.SerializeObject(v);
+    private static object Conv(Newtonsoft.Json.Linq.JToken t)
+    {
+        switch (t.Type)
+        {
+            case Newtonsoft.Json.Linq.JTokenType.Object: { var o = new HxJsonObj(); foreach (var p in ((Newtonsoft.Json.Linq.JObject)t).Properties()) o[p.Name] = Conv(p.Value); return o; }
+            case Newtonsoft.Json.Linq.JTokenType.Array: { var a = new HxJsonArr(); foreach (var e in t) a.Add(Conv(e)); return a; }
+            case Newtonsoft.Json.Linq.JTokenType.Integer: return (double)(long)t;
+            case Newtonsoft.Json.Linq.JTokenType.Float: return (double)t;
+            case Newtonsoft.Json.Linq.JTokenType.Boolean: return (bool)t;
+            case Newtonsoft.Json.Linq.JTokenType.String: return (string)t;
+            default: return null;
+        }
+    }
+}
+
+/// <summary>flixel.graphics.FlxGraphic stand-in: .bitmap = the Texture2D (setSampler2D input).</summary>
+public sealed class HxFlxGraphic
+{
+    public object bitmap;
+    public HxFlxGraphic(object b) { bitmap = b; }
+    public int width => (bitmap as Microsoft.Xna.Framework.Graphics.Texture2D)?.Width ?? 0;
+    public int height => (bitmap as Microsoft.Xna.Framework.Graphics.Texture2D)?.Height ?? 0;
+}
+
+/// <summary>FlxG.bitmap.add(graphic or path): FlxGraphic for Paths.image results (a path string in this port).</summary>
+public sealed class HxBitmapFrontEnd
+{
+    private static readonly Dictionary<string, HxFlxGraphic> _cache = new(StringComparer.OrdinalIgnoreCase);
+    public object add(object g) => add(g, false, null);
+    public object add(object g, bool unique) => add(g, unique, null);
+    public object add(object g, bool unique, string key)
+    {
+        if (g is HxFlxGraphic hg) return hg;
+        if (g is Microsoft.Xna.Framework.Graphics.Texture2D t) return new HxFlxGraphic(t);
+        if (g is string path)
+        {
+            if (_cache.TryGetValue(path, out var c) && c.bitmap is Microsoft.Xna.Framework.Graphics.Texture2D ct && !ct.IsDisposed) return c;
+            try
+            {
+                string full = global::FNF_MonoGame.Engine.FsCI.FileExists(path) ? path : FNF_MonoGame.Engine.PsychEngine.PsychPaths.Image(path);
+                if (full != null && global::FNF_MonoGame.Engine.FsCI.FileExists(full))
+                {
+                    using var fs = new System.IO.MemoryStream(global::FNF_MonoGame.Engine.FsCI.ReadAllBytes(full));
+                    var tex = Microsoft.Xna.Framework.Graphics.Texture2D.FromStream(FNFGame.Instance.GraphicsDevice, fs);
+                    return _cache[path] = new HxFlxGraphic(tex);
+                }
+            }
+            catch (Exception e) { Console.WriteLine($"[HX-BITMAP] {path}: {e.Message}"); }
+        }
+        return null;
+    }
+}
+
 /// <summary>FlxG.cameras (add / remove / list order).</summary>
 public sealed class HxCameraFrontEnd
 {
     public static readonly List<HxFlxCamera> Extra = new();
-    public object add(object cam, bool defaultDrawTarget = true) { if (cam is HxFlxCamera c && !Extra.Contains(c)) Extra.Add(c); return cam; }
-    public object remove(object cam, bool destroy = true) { if (cam is HxFlxCamera c) Extra.Remove(c); return cam; }
+    /// <summary>Display-list order of FlxG.game camera sprites (camGame, camHUD, camOther, then script cameras).
+    /// flixel add() = addChildAt(flashSprite, index of _inputContainer): a camera already in the list (re-added camHUD /
+    /// camOther, e.g. Impostor Scripts.lua) MOVES to the top; Psych PlayState adds camHUD then camOther at create.</summary>
+    public static readonly List<object> Order = new();
+    public static void ResetOrder()
+    {
+        Order.Clear();
+        Order.Add(FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam); Order.Add(FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam); Order.Add(FNF_MonoGame.Engine.PsychEngine.PsychCamera.OtherCam);
+    }
+    public object add(object cam, bool defaultDrawTarget = true)
+    {
+        if (Order.Count == 0) ResetOrder();
+        if (cam is HxFlxCamera c && !Extra.Contains(c)) Extra.Add(c);
+        if (cam is HxFlxCamera || cam is FNF_MonoGame.Engine.PsychEngine.PsychCamera) { Order.Remove(cam); Order.Add(cam); }
+        return cam;
+    }
+    public object remove(object cam, bool destroy = true) { if (cam is HxFlxCamera c) { Extra.Remove(c); Order.Remove(c); } return cam; }
+    /// <summary>Fixed Psych camera directly below an extra camera in the display list (GameCam if unknown).</summary>
+    public static object SlotOf(HxFlxCamera cam)
+    {
+        object slot = FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam;
+        foreach (var o in Order) { if (ReferenceEquals(o, cam)) return slot; if (o is FNF_MonoGame.Engine.PsychEngine.PsychCamera) slot = o; }
+        return slot;
+    }
+    /// <summary>camOther was moved below camHUD (camOther re-added before camHUD).</summary>
+    public static bool OtherBelowHud
+    {
+        get { int h = Order.IndexOf(FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam), o = Order.IndexOf(FNF_MonoGame.Engine.PsychEngine.PsychCamera.OtherCam); return h >= 0 && o >= 0 && o < h; }
+    }
     public void setDefaultDrawTarget(object cam, bool value) { }
 }
 
@@ -118,6 +250,8 @@ public sealed class HxCameraFrontEnd
 public static class HxFlxG
 {
     public static readonly HxCameraFrontEnd cameras = new();
+    public static readonly HxBitmapFrontEnd bitmap = new();
+    public static HxSoundFrontEnd sound => HxSoundFrontEnd.Instance;
     public static int width => 1280;
     public static int height => 720;
     public static double elapsed { get; internal set; } = 1.0 / 60.0;
@@ -264,6 +398,54 @@ public sealed class HxFlxTween
         return tw;
     }
 
+    /// <summary>FlxTween.quadMotion (flixel QuadMotion): quadratic Bezier from -> control -> to; useDuration=false means
+    /// durationOrSpeed is a speed in px/s over the curve length; the object is moved with setPosition(x, y).</summary>
+    public static HxFlxTween quadMotion(object obj, double fromX, double fromY, double controlX, double controlY, double toX, double toY, double durationOrSpeed)
+        => quadMotion(obj, fromX, fromY, controlX, controlY, toX, toY, durationOrSpeed, true, null);
+    public static HxFlxTween quadMotion(object obj, double fromX, double fromY, double controlX, double controlY, double toX, double toY, double durationOrSpeed, bool useDuration)
+        => quadMotion(obj, fromX, fromY, controlX, controlY, toX, toY, durationOrSpeed, useDuration, null);
+    public static HxFlxTween quadMotion(object obj, double fromX, double fromY, double controlX, double controlY, double toX, double toY, double durationOrSpeed, bool useDuration, object options)
+    {
+        double dur = durationOrSpeed;
+        if (!useDuration)
+        {   // QuadMotion.get_distance: 100-segment approximation is close enough; flixel computes the exact arc length
+            double len = 0, px = fromX, py = fromY;
+            for (int i = 1; i <= 100; i++)
+            {
+                double t = i / 100.0, u = 1 - t;
+                double x = u * u * fromX + 2 * u * t * controlX + t * t * toX, y = u * u * fromY + 2 * u * t * controlY + t * t * toY;
+                len += Math.Sqrt((x - px) * (x - px) + (y - py) * (y - py)); px = x; py = y;
+            }
+            dur = durationOrSpeed > 0 ? len / durationOrSpeed : 0;
+        }
+        var tw = new HxFlxTween { target = obj, duration = dur };
+        tw.ReadOptions(options);
+        tw._motion = k =>
+        {
+            double u = 1 - k;
+            HxUtil.SetNum(obj, "x", u * u * fromX + 2 * u * k * controlX + k * k * toX);
+            HxUtil.SetNum(obj, "y", u * u * fromY + 2 * u * k * controlY + k * k * toY);
+        };
+        Active.Add(tw);
+        return tw;
+    }
+
+    /// <summary>FlxTween.linearMotion.</summary>
+    public static HxFlxTween linearMotion(object obj, double fromX, double fromY, double toX, double toY, double durationOrSpeed)
+        => linearMotion(obj, fromX, fromY, toX, toY, durationOrSpeed, true, null);
+    public static HxFlxTween linearMotion(object obj, double fromX, double fromY, double toX, double toY, double durationOrSpeed, bool useDuration)
+        => linearMotion(obj, fromX, fromY, toX, toY, durationOrSpeed, useDuration, null);
+    public static HxFlxTween linearMotion(object obj, double fromX, double fromY, double toX, double toY, double durationOrSpeed, bool useDuration, object options)
+    {
+        double len = Math.Sqrt((toX - fromX) * (toX - fromX) + (toY - fromY) * (toY - fromY));
+        var tw = new HxFlxTween { target = obj, duration = useDuration ? durationOrSpeed : (durationOrSpeed > 0 ? len / durationOrSpeed : 0) };
+        tw.ReadOptions(options);
+        tw._motion = k => { HxUtil.SetNum(obj, "x", fromX + (toX - fromX) * k); HxUtil.SetNum(obj, "y", fromY + (toY - fromY) * k); };
+        Active.Add(tw);
+        return tw;
+    }
+    private Action<double> _motion;
+
     public static void cancelTweensOf(object obj, object fieldPaths = null)
     {
         foreach (var t in Active.ToArray()) if (ReferenceEquals(t.target, obj)) t.cancel();
@@ -283,6 +465,7 @@ public sealed class HxFlxTween
     private void Apply(double k)
     {
         scale = k;
+        if (_motion != null) { _motion(k); return; }
         if (_numCb != null) { HxUtil.CallFn(_numCb, _numFrom + (_numTo - _numFrom) * k); return; }
         for (int i = 0; i < _props.Count; i++)
         {
@@ -329,14 +512,91 @@ public sealed class HxFlxTween
 }
 
 /// <summary>HScript `new FlxSprite(x, y)` (flixel defaults).</summary>
+/// <summary>HScript FlxAnimate (Psych 1.0.4 preset: flxanimate.PsychFlxAnimate): new FlxAnimate(x, y, 'mods/<mod>/images/<atlas>').</summary>
+public class HxFlxAnimate : PsychAnimateProp
+{
+    public bool showPivot;
+    public HxFlxAnimate() : this(0, 0, null) { }
+    public HxFlxAnimate(double x, double y = 0) : this(x, y, null) { }
+    public HxFlxAnimate(double x, double y, string path)
+    {
+        X = (float)x; Y = (float)y; ScaleX = ScaleY = 1f; Alpha = 1f; ScrollX = ScrollY = 1f; PsychOffsetX = PsychOffsetY = 0f;
+        Name = "flxanimate" + System.Threading.Interlocked.Increment(ref _n);
+        if (!string.IsNullOrEmpty(path)) loadAtlas(path);
+    }
+    private static int _n;
+    public void loadAtlas(string path)
+    {
+        // path is relative to the game folder: mods/<mod>/images/<x> | assets/(shared/)images/<x> | images/<x>
+        string p = path.Replace('\\', '/').TrimEnd('/');
+        var m = System.Text.RegularExpressions.Regex.Match(p, @"^(?:mods/[^/]+/|assets/(?:[^/]+/)?)?images/(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        try { LoadAtlas(PlayScene.Current?.VsGame, m.Success ? m.Groups[1].Value : p); }
+        catch (Exception ex) { Console.WriteLine($"[HSCRIPT] FlxAnimate load failed: {path}: {ex.Message}"); }
+    }
+}
+
 public class HxFlxSprite : ModchartSprite
 {
     public HxFlxSprite() : this(0, 0) { }
     public HxFlxSprite(double x, double y = 0) : base((float)x, (float)y)
     {
         ScaleX = ScaleY = 1f; Alpha = 1f; ScrollX = ScrollY = 1f; Visible = true; PsychOffsetX = 0f; PsychOffsetY = 0f;
+        Antialiasing = false; // FlxSprite.defaultAntialiasing = false (Psych 1.0.4 never changes it; only ModchartSprite uses ClientPrefs)
     }
     public HxFlxSprite(double x, double y, object graphic) : this(x, y) { if (graphic is string s) LoadGraphic(s); }
+}
+
+/// <summary>HScript `new FlxText(x, y, fieldWidth, text, size)`: flixel defaults (Nokia Cellphone FC = FONT_DEFAULT, size 8,
+/// LEFT, no border, borderSize 1), rendered by the LuaText FlxText emulation once game.add() adds it.</summary>
+public class HxFlxText : FNF_MonoGame.Engine.PsychEngine.LuaText
+{
+    private static int s_n;
+    public HxFlxText() : this(0, 0, 0, null, 8, true) { }
+    // explicit overloads: the HScript (Iris) constructor call does not fill C# optional parameters
+    public HxFlxText(double x) : this(x, 0, 0, null, 8, true) { }
+    public HxFlxText(double x, double y) : this(x, y, 0, null, 8, true) { }
+    public HxFlxText(double x, double y, double fieldWidth) : this(x, y, fieldWidth, null, 8, true) { }
+    public HxFlxText(double x, double y, double fieldWidth, object text) : this(x, y, fieldWidth, text, 8, true) { }
+    public HxFlxText(double x, double y, double fieldWidth, object text, double size) : this(x, y, fieldWidth, text, size, true) { }
+    public HxFlxText(double x, double y, double fieldWidth, object text, double size, bool embeddedFont)
+        : base("__hxtext_" + (++s_n), text?.ToString() ?? "", (float)fieldWidth, (float)x, (float)y)
+    {
+        Size = Math.Max(1, (int)size); FontName = "nokiafc22.ttf"; BorderStyle = "none"; BorderSize = 1f; Alignment = "left";
+        BorderColor = Color.Transparent; ScrollFactorX = ScrollFactorY = 1f; Camera = "game";
+    }
+    /// <summary>FlxText.setFormat(?Font, Size = 8, Color = WHITE, ?Alignment, ?BorderStyle, BorderColor = TRANSPARENT, Embedded).</summary>
+    // explicit overloads: HScript (Iris) calls do not fill C# optional parameters
+    public HxFlxText setFormat() => setFormat(null, 8, null, null, null, null, true);
+    public HxFlxText setFormat(object font) => setFormat(font, 8, null, null, null, null, true);
+    public HxFlxText setFormat(object font, double size) => setFormat(font, size, null, null, null, null, true);
+    public HxFlxText setFormat(object font, double size, object color) => setFormat(font, size, color, null, null, null, true);
+    public HxFlxText setFormat(object font, double size, object color, object alignment) => setFormat(font, size, color, alignment, null, null, true);
+    public HxFlxText setFormat(object font, double size, object color, object alignment, object borderStyle) => setFormat(font, size, color, alignment, borderStyle, null, true);
+    public HxFlxText setFormat(object font, double size, object color, object alignment, object borderStyle, object borderColor) => setFormat(font, size, color, alignment, borderStyle, borderColor, true);
+    public HxFlxText setFormat(object font, double size, object color, object alignment, object borderStyle, object borderColor, bool embeddedFont)
+    {
+        if (font != null) FontName = font.ToString(); // flixel: a null Font keeps the current one
+        Size = Math.Max(1, (int)size);
+        this.color = color ?? unchecked((int)0xFFFFFFFF);
+        Alignment = alignment == null ? "left" : alignment.ToString().Trim().ToLowerInvariant();
+        BorderStyle = BorderStyleName(borderStyle);
+        this.borderColor = borderColor ?? 0;
+        BorderSize = 1f; // setBorderStyle(style, color, size = 1)
+        return this;
+    }
+    public HxFlxText setBorderStyle(object style) => setBorderStyle(style, null, 1, 1);
+    public HxFlxText setBorderStyle(object style, object color) => setBorderStyle(style, color, 1, 1);
+    public HxFlxText setBorderStyle(object style, object color, double size) => setBorderStyle(style, color, size, 1);
+    public HxFlxText setBorderStyle(object style, object color, double size, double quality)
+    {
+        BorderStyle = BorderStyleName(style); this.borderColor = color ?? 0; BorderSize = (float)size; return this;
+    }
+}
+
+/// <summary>flixel.text.FlxText.FlxTextBorderStyle (values understood by LuaText.BorderStyleName).</summary>
+public static class HxFlxTextBorderStyle
+{
+    public const string NONE = "none", SHADOW = "shadow", OUTLINE = "outline", OUTLINE_FAST = "outline_fast";
 }
 
 /// <summary>flixel.util.FlxColor subset.</summary>
@@ -362,10 +622,36 @@ public partial class PlayScene
 
     private static readonly bool _hxCamDbg = Environment.GetEnvironmentVariable("FNF_HXCAMLOG") == "1";
     private DateTime _hxCamDbgT;
-    internal static void ResetHxFlixel() { HxFlxTimer.ClearAll(); HxFlxTween.ClearAll(); HxCameraFrontEnd.Extra.Clear(); }
+    internal static void ResetHxFlixel() { HxFlxTimer.ClearAll(); HxFlxTween.ClearAll(); HxCameraFrontEnd.Extra.Clear(); HxCameraFrontEnd.ResetOrder(); if (Current != null) Current._psyStrumCam = null; }
 
-    /// <summary>Extra HScript cameras, drawn after camGame in FlxG.cameras order (scroll 0: screen-space sprites).</summary>
-    private void DrawHxExtraCameras(SpriteBatch sb)
+    /// <summary>FlxCamera with scroll 0: zoom and angle about the camera centre (width/2, height/2), offset by x/y.</summary>
+    private static Matrix HxCamMatrix(HxFlxCamera cam)
+        => Matrix.CreateTranslation(-cam.scroll.x - cam.width / 2f, -cam.scroll.y - cam.height / 2f, 0) * Matrix.CreateScale(cam.zoom, cam.zoom, 1f)
+         * Matrix.CreateRotationZ(MathHelper.ToRadians(cam.angle)) * Matrix.CreateTranslation(cam.width / 2f + cam.x, cam.height / 2f + cam.y, 0);
+    /// <summary>HScript strum.cameras = [FlxCamera]: the camera the Psych strum line (and its notes) draws on (null = camHUD).</summary>
+    internal HxFlxCamera _psyStrumCam;
+    /// <summary>camOther pass (bars moved to camOther, Lua sprites/texts on 'other') + script cameras above it.</summary>
+    private void DrawPsychOtherWithExtras(SpriteBatch sb)
+    {
+        DrawPsychOtherCamBars(sb); PsychDrawOtherCamera(sb);
+        DrawHxExtraCameras(sb, FNF_MonoGame.Engine.PsychEngine.PsychCamera.OtherCam);
+    }
+    /// <summary>After the camGame pass: script cameras directly above camGame; camOther first when a script re-added it
+    /// below camHUD.</summary>
+    private void DrawCamerasAfterGame(SpriteBatch sb)
+    {
+        DrawHxExtraCameras(sb, FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam);
+        if (HxCameraFrontEnd.OtherBelowHud) DrawPsychOtherWithExtras(sb);
+    }
+    /// <summary>After the camHUD pass: cameras above camHUD, then camOther (default Psych order) and the cameras above it.</summary>
+    private void DrawCamerasAfterHud(SpriteBatch sb)
+    {
+        DrawHxExtraCameras(sb, FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam);
+        if (!HxCameraFrontEnd.OtherBelowHud) DrawPsychOtherWithExtras(sb);
+    }
+    /// <summary>Extra HScript cameras whose display-list slot is `slot` (the Psych camera right below them), in
+    /// FlxG.cameras order (scroll 0: screen-space sprites).</summary>
+    private void DrawHxExtraCameras(SpriteBatch sb, object slot)
     {
         if (_hxCamDbg && (DateTime.Now - _hxCamDbgT).TotalSeconds > 2)
         {
@@ -373,15 +659,26 @@ public partial class PlayScene
             int n = 0; foreach (var p in _staticProps) if (p.CameraObj != null) n++;
             var bl = _staticProps.Find(p => p.Name == "bgLayer");
             Console.WriteLine($"[HXCAM] video facade={(_psychVideo != null)} cam={_psychVideo?.camera?.GetType().Name} vid={(_vid != null)} vis={_vid?.Visible}");
+            Console.WriteLine($"[HXCAM] order={string.Join(",", HxCameraFrontEnd.Order.ConvertAll(o => o == FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam ? "game" : o == FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam ? "hud" : o == FNF_MonoGame.Engine.PsychEngine.PsychCamera.OtherCam ? "other" : "x" + HxCameraFrontEnd.Extra.IndexOf(o as HxFlxCamera)))}");
             Console.WriteLine($"[HXCAM] cams={HxCameraFrontEnd.Extra.Count} props={n} timers={HxFlxTimer.Active.Count} tweens={HxFlxTween.Active.Count} bgLayer={(bl == null ? "none" : $"cam={bl.Camera} obj={bl.CameraObj != null} a={bl.Alpha} vis={bl.Visible} pos={bl.X},{bl.Y} sc={bl.ScaleX}")}");
         }
         if (HxCameraFrontEnd.Extra.Count == 0) return;
-        foreach (var cam in HxCameraFrontEnd.Extra)
+        if (HxCameraFrontEnd.Order.Count == 0) HxCameraFrontEnd.ResetOrder();
+        foreach (var o in HxCameraFrontEnd.Order)
         {
+            if (o is not HxFlxCamera cam || !ReferenceEquals(HxCameraFrontEnd.SlotOf(cam), slot)) continue;
             if (!cam.visible || cam.alpha <= 0f) continue;
-            var m = Matrix.CreateTranslation(-640f, -360f, 0) * Matrix.CreateScale(cam.zoom, cam.zoom, 1f)
-                  * Matrix.CreateRotationZ(MathHelper.ToRadians(cam.angle)) * Matrix.CreateTranslation(640f + cam.x, 360f + cam.y, 0);
+            var m = HxCamMatrix(cam);
             bool any = false;
+            if (PsychNotes && ReferenceEquals(_psyStrumCam, cam))
+            {
+                // Psych strums/notes moved to this camera (note.cameras = [cam]): the note field renders here, below camHUD
+                var hb = _hudBatchMatrix; _hudBatchMatrix = m;
+                sb.Begin(samplerState: SamplerState.LinearClamp, blendState: BlendState.NonPremultiplied, transformMatrix: m);
+                DrawNoteField(sb);
+                sb.End();
+                _hudBatchMatrix = hb;
+            }
             if (PsychVideoOnExtraCam && ReferenceEquals(_psychVideo.camera, cam)) { sb.Begin(samplerState: SamplerState.LinearClamp, blendState: BlendState.NonPremultiplied, transformMatrix: m); any = true; PsychDrawVideoInCamera(sb, cam); }
             foreach (var p in _staticProps)
             {

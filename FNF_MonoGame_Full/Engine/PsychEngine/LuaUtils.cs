@@ -84,6 +84,10 @@ public static class LuaUtils
         }
     }
 
+    /// <summary>LuaUtils.getTweenEaseByString for HScript (`{ease: LuaUtils.getTweenEaseByString('quadOut')}`).</summary>
+    public static Func<double, double> GetTweenEaseByString(string ease) => LuaTweenManager.EaseByString(ease);
+    public static Func<double, double> GetTweenEaseByString() => LuaTweenManager.EaseByString("");
+
     public static string TweenOptionToString(string option)
     {
         return option?.ToLower() switch
@@ -370,7 +374,14 @@ public static class LuaUtils
                 if (i == split.Length - 1)
                 {
                     if (int.TryParse(idx, out int n) && target is System.Collections.IList list)
-                        list[n] = value;
+                    {
+                        // typed arrays (opponentCameraOffset float[]): Lua numbers arrive as double ('Cannot widen')
+                        var et = target.GetType().IsArray ? target.GetType().GetElementType() : null;
+                        object v = value;
+                        if (et != null && v != null && et != typeof(object) && !et.IsInstanceOfType(v))
+                            try { v = Convert.ChangeType(v, et, System.Globalization.CultureInfo.InvariantCulture); } catch { }
+                        list[n] = v;
+                    }
                     else if (target is IDictionary<object, object> dict)
                         dict[idx] = value;
                     return value;
@@ -400,7 +411,11 @@ public static class LuaUtils
     public static object GetPropertyLoop(string[] split, bool targetInstance, bool allowMaps = false)
     {
         object instance = targetInstance ? MusicBeatState.GetTargetInstance() : null;
-        object current = GetVarInArray(instance, split[0], allowMaps);
+        // LuaUtils.getObjectDirectly: 'this' | 'instance' | 'game' = PlayState.instance (WeekEnd 1 Set Camera Zoom.lua
+        // startTween('tween_camZoom', 'this', {defaultCamZoom = ..}))
+        object current = split[0] is "this" or "instance" or "game"
+            ? (object)FNF_MonoGame.Scenes.PlayScene.Current ?? instance
+            : GetVarInArray(instance, split[0], allowMaps);
         for (int i = 1; i < split.Length - 1; i++)
             current = GetVarInArray(current, split[i], allowMaps);
         return current;
@@ -430,7 +445,7 @@ public static class LuaUtils
     }
 
     private static BindingFlags GetFlags(object instance) =>
-        instance is SysType ? BindingFlags.Public | BindingFlags.Static : BindingFlags.Public | BindingFlags.Instance;
+        instance is SysType ? BindingFlags.Public | BindingFlags.Static : BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static; // Haxe statics resolve through the class instance too (PlayState.SONG)
 
     // Psych/Haxe scripts use camelCase names (boyfriend, dad, defaultCamZoom, x) while the C# port
     // exposes PascalCase members (Boyfriend, Dad, DefaultCamZoom, X). Exact match first, then a
@@ -483,8 +498,19 @@ public static class LuaUtils
     private static object ConvertForMember(object value, SysType t)
     {
         if (value == null || t.IsInstanceOfType(value)) return value;
+        if (t == typeof(Microsoft.Xna.Framework.Color) && value is IConvertible)
+        {
+            // FlxColor Int (Lua number / hex) -> sprite colour; flixel's FlxSprite.color ignores alpha.
+            uint u = unchecked((uint)Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture));
+            return new Microsoft.Xna.Framework.Color((int)((u >> 16) & 0xFF), (int)((u >> 8) & 0xFF), (int)(u & 0xFF), 255);
+        }
+        if (t == typeof(Microsoft.Xna.Framework.Color) == false && value is Microsoft.Xna.Framework.Color xc && t != typeof(object))
+            value = (double)FlxColorInt(xc);
         return Convert.ChangeType(value, t);
     }
+
+    /// <summary>FlxColor as Haxe Int: signed 0xAARRGGBB.</summary>
+    public static int FlxColorInt(Microsoft.Xna.Framework.Color c) => unchecked((int)(((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B));
 
     private static void SetProperty(object instance, string name, object value)
     {

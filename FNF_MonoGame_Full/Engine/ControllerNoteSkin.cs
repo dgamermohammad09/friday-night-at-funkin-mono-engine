@@ -198,10 +198,33 @@ public static class ControllerNoteSkin
         }
     }
 
+    /// <summary>PlayStation versions of the same styles (own rows in the Note Skin list; index = style - 1).</summary>
+    public static readonly string[] PsStyleNames =
+    {
+        "PS Buttons: Kenney Colour", "PS Buttons: Kenney Outline", "PlayStation Buttons",
+        "PS Buttons: Neon Orbs", "PS Buttons: Arrow Badge", "PS Buttons: Ring Glow"
+    };
+
     public static int StyleOfName(string name)
     {
         int i = System.Array.IndexOf(StyleNames, name);
+        if (i < 0) i = System.Array.IndexOf(PsStyleNames, name);
         return i >= 0 ? i + 1 : 0;
+    }
+
+    /// <summary>True for a PlayStation row name ("PlayStation Buttons" / "PS Buttons: ...").</summary>
+    public static bool IsPsName(string name) => System.Array.IndexOf(PsStyleNames, name) >= 0;
+
+    /// <summary>Note art set: the one picked in the Note Skin list ("xbox"/"ps"), else follow the controller.</summary>
+    public static bool NoteArtPlayStation
+    {
+        get
+        {
+            string s = HighscoreManager.Data.NoteSkinButtonSet;
+            if (s == "ps") return true;
+            if (s == "xbox") return false;
+            return ControllerIcons.UsePlayStation;
+        }
     }
 
     private static readonly Dictionary<string, Texture2D> _cache = new();
@@ -228,7 +251,7 @@ public static class ControllerNoteSkin
     public static Texture2D Get(AssetManager assets, string kind, int lane, Buttons btn, float drawnPx, int style = 0, bool? ps = null)
     {
         if (style <= 0) style = Style;
-        bool p = ps ?? ControllerIcons.UsePlayStation;
+        bool p = ps ?? NoteArtPlayStation;
         int al = ArtLane(style, lane & 3, btn);
         string basePath = "images/ui/noteskins/" + (p ? "ps" : "xbox") + "/style" + style + "/" + kind + "_" + LaneNames[al];
         Texture2D t = null;

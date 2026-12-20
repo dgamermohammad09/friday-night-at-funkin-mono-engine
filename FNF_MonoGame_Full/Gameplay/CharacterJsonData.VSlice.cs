@@ -15,4 +15,10 @@ public class VSliceHealthIconData
 public partial class CharacterJsonData
 {
     [JsonProperty("healthIcon")] public VSliceHealthIconData VSliceHealthIcon { get; set; }
+    /// <summary>CharacterData.atlasSettings (TextureAtlasData); null -> DEFAULT_ATLASSETTINGS (swfMode true).</summary>
+    [JsonProperty("atlasSettings")] public Newtonsoft.Json.Linq.JObject AtlasSettings { get; set; }
+
+    /// <summary>flixel-animate swfMode of this character's atlas: DEFAULT_ATLASSETTINGS.swfMode = true when the JSON has
+    /// no atlasSettings; a given atlasSettings without swfMode resolves to false (Paths.getAnimateAtlas: swfMode ?? false).</summary>
+    [JsonIgnore] public bool AtlasSwfMode => AtlasSettings == null || ((AtlasSettings["swfMode"]?.Type == Newtonsoft.Json.Linq.JTokenType.Boolean) && (bool)AtlasSettings["swfMode"]);
 }

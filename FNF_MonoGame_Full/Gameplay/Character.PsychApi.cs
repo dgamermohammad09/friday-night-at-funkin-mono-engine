@@ -52,9 +52,17 @@ public partial class Character
     public bool specialAnim { get => AnimLocked; set => AnimLocked = value; }
     public bool skipDance { get; set; }
     public bool hasMissAnimations => HasAnimation("singLEFTmiss") || HasAnimation("singDOWNmiss") || HasAnimation("singUPmiss") || HasAnimation("singRIGHTmiss");
-    public string imageFile { get; set; }
+    /// <summary>Character.imageFile = json.image (Golden Apple notafantasma.lua makes ghost copies from it).</summary>
+    private string _imageFile;
+    public string imageFile { get => _imageFile ?? JsonData?.AssetPath; set => _imageFile = value; }
     public float jsonScale => JsonData?.Scale ?? 1f;
     public string vocalsFile { get; set; }
     public bool missingCharacter { get; set; }
     public bool debugMode { get; set; }
+    /// <summary>Script-set FlxSprite.scrollFactor (null = Psych default: gf 0.95 via its group, others 1).</summary>
+    public Vector2? PsychScrollFactor;
+    /// <summary>FlxSprite.scrollFactor read by scripts (WeekEnd 1 abot-speaker.lua copies gf.scrollFactor to every A-Bot part).</summary>
+    public FNF_MonoGame.Scenes.HxPoint scrollFactor => new FNF_MonoGame.Scenes.HxPoint(
+        () => SF().X, v => PsychScrollFactor = new Vector2(v, SF().Y), () => SF().Y, v => PsychScrollFactor = new Vector2(SF().X, v));
+    private Vector2 SF() => FNF_MonoGame.Scenes.PlayScene.Current?.PsychCharScrollFactor(this) ?? PsychScrollFactor ?? Vector2.One;
 }

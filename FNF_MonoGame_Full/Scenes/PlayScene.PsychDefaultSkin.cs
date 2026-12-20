@@ -32,6 +32,9 @@ public partial class PlayScene
         get
         {
             if (_userNoteSkinKey != null) return _userNoteSkinKey;
+            // StrumNote / Note.reloadNote: SONG.arrowSkin (length > 1) replaces the default skin + note skin postfix
+            string song = _chart?.PsychArrowSkin;
+            if (song != null && song.Trim().Length > 1 && PsychNoteSheet(song) != null) return _userNoteSkinKey = song;
             string k = NoteStyles.UserSheetKey;
             if (k != null && PsychNoteSheet(k) == null) { Console.WriteLine($"[PSYCH-SKIN] note skin '{k}' not installed - default"); k = null; }
             return _userNoteSkinKey = k ?? PsychDefaultSkin;
@@ -87,7 +90,8 @@ public partial class PlayScene
         if (!_psychStrumLogged) { _psychStrumLogged = true; Console.WriteLine($"[PSYCH-SKIN] strum psych={PsychNotes} anim={(PsychAnim(PsychDefaultSkin, "arrowLEFT")?.Count ?? -1)} sheet={(PsychNoteSheet(PsychDefaultSkin)?.Frames.Count ?? -1)}"); }
         if (!PsychNotes || lane < 0 || lane > 3) return false;
         if (ButtonsFor(isPlayer)) return PsychDrawButtonStrum(sb, x, y, lane, pressed, confirm);   // Note Skin = Controller Buttons (PlayScene.PsychButtonSkin.cs)
-        string key = UserNoteSkinKey;
+        string skinTex = StrumMods[lane + (isPlayer ? 4 : 0)].Texture;
+        string key = !string.IsNullOrEmpty(skinTex) ? skinTex : UserNoteSkinKey;   // StrumNote.texture (e.g. opponentStrums 'NOTE_assets-3D-GA')
         var stat = PsychAnim(key, "arrow" + PsychDirs[lane]);
         if (stat == null) return false;
         var sh = PsychNoteSheet(key);
@@ -103,8 +107,15 @@ public partial class PlayScene
         float cx = x + w / 2f, cy = y + h / 2f;
         var pos = new Vector2(cx - FW(fr) / 2f * s + fr.Offset.X * s, cy - FH(fr) / 2f * s + fr.Offset.Y * s);
         if (Environment.GetEnvironmentVariable("FNF_SKINLOG") == "1" && lane == 0 && !isPlayer) Console.WriteLine($"[PSYCH-SKIN] strum0 x={x} y={y} pos={pos.X:F2},{pos.Y:F2} s={s:F4} hud={_hudBatchMatrix.M11:F4},{_hudBatchMatrix.M41:F1},{_hudBatchMatrix.M42:F1}");
-        bool fx = anim != "static" && PsychBeginRgb(sb, PsychNoteSkin.DefaultRgb(lane));   // rgbShader.enabled = anim != 'static'
+        bool fx = anim != "static" && !(_chart?.PsychDisableNoteRGB ?? false) && PsychBeginRgb(sb, PsychNoteSkin.DefaultRgb(lane));   // rgbShader.enabled = anim != 'static'
         float sa = Math.Clamp(StrumMods[lane + (isPlayer ? 4 : 0)].Alpha, 0f, 1f);   // StrumNote.alpha (Lua / generateStaticArrows)
+        float sang = StrumMods[lane + (isPlayer ? 4 : 0)].Angle;   // StrumNote.angle: flixel rotates about origin = current frame centre
+        if (sang != 0f)
+        {
+            var org = new Vector2(FW(fr) / 2f - fr.Offset.X, FH(fr) / 2f - fr.Offset.Y);
+            sb.Draw(fr.Texture ?? sh.Texture, new Vector2(cx, cy), fr.SourceRect, new Color(Color.White, sa), MathHelper.ToRadians(sang), org, s, SpriteEffects.None, 0f);
+        }
+        else
         sb.Draw(fr.Texture ?? sh.Texture, pos, fr.SourceRect, new Color(Color.White, sa), 0f, Vector2.Zero, s, SpriteEffects.None, 0f);
         PsychEndRgb(sb, fx);
         return true;
@@ -190,6 +201,8 @@ public partial class PlayScene
         if (!PsychNotes || lane < 0 || lane > 3) return;
         if (note != null && note.Data.NoteSplashDisabled) return;
         string tex = note?.Data.SplashTexture;
+        // NoteSplash.spawnSplashNote: noteSplashData.texture, else SONG.splashSkin (when its atlas loads), else the default
+        if (string.IsNullOrEmpty(tex) && !string.IsNullOrEmpty(_chart?.PsychSplashSkin) && PsychNoteSheet(_chart.PsychSplashSkin) != null) tex = _chart.PsychSplashSkin;
         if (string.IsNullOrEmpty(tex)) tex = "noteSplashes/noteSplashes";   // (SONG.splashSkin is applied to noteSplashData.texture when notes are created)
         var cfg = PsychSplashConfig(tex);
         int maxAnims = Math.Max(1, cfg.anims.Count / 4);
@@ -200,7 +213,7 @@ public partial class PlayScene
         _psychSplashes.Add(new PsychSplash
         {
             Lane = lane, Data = nd, Start = _conductor.SongPosition, Fps = _psychSplashRng.Next(Math.Max(0, f0), Math.Max(0, f1) + 1), Alpha = note?.NoteSplashAlpha ?? 0.6f,
-            Tex = tex, Rgb = note?.Data.Rgb ?? PsychNoteSkin.DefaultRgb(lane), UseRgb = cfg.allowRgb && (note == null || note.NoteSplashUseRGB)
+            Tex = tex, Rgb = note?.Data.Rgb ?? PsychNoteSkin.DefaultRgb(lane), UseRgb = cfg.allowRgb && (note == null || note.NoteSplashUseRGB) && !(_chart?.PsychDisableNoteRGB ?? false)
         });
     }
 

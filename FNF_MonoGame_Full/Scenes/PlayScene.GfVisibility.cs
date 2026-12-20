@@ -26,4 +26,12 @@ public partial class PlayScene
         }
         return false;
     }
+
+    /// <summary>Psych mod song on a Psych (Lua/JSON) stage: nene is a plain Psych Character (the mod's own nene.lua /
+    /// abot-speaker.lua do knife + speaker); Psych creates ABotSpeaker only in its hardcoded PhillyStreets/PhillyBlazin
+    /// stage classes, so the V-Slice Nene state machine and A-Bot must not be added (they moved Nene and covered the
+    /// mod's speaker).</summary>
+    private bool PsychModStageOwnsGf => PsychNotes && _isPsychEngineStage
+        && !string.Equals(_chart?.Stage, "phillyStreets", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(_chart?.Stage, "phillyBlazin", StringComparison.OrdinalIgnoreCase);
 }

@@ -342,7 +342,7 @@ public sealed class PreloaderScreen : IDisposable
 
     // ------------------------------------------------------------------ store first-start agreement
     public const string AgreementTitle = "BEFORE YOU DOWNLOAD";
-    public const string AgreementBody = "FNF Mono Engine does not include Friday Night Funkin's art and music. To play, the game will download the official game files from The Funkin' Crew's public GitHub page (github.com/FunkinCrew/funkin.assets). The download is about 1.3 GB and uses about 1.3 GB of storage.";
+    public const string AgreementBody = "FNF Mono Engine does not include Friday Night Funkin's art and music. To play, the game will download the official game files from the official Friday Night Funkin' download pages (ninja-muffin24.itch.io/funkin and github.com/FunkinCrew). The download is about 1 GB and uses about 1.3 GB of storage.";
     public const string AgreementLead = "By pressing AGREE you confirm that:";
     public static readonly string[] AgreementBullets =
     {

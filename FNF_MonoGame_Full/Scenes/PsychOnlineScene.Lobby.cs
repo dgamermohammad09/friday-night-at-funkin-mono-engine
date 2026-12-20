@@ -22,7 +22,7 @@ namespace FNF_MonoGame.Scenes;
 public partial class PsychOnlineScene
 {
     // ------------------------------------------------------------------ state
-    private enum Overlay { None, Settings, Emote, ModPrompt }
+    private enum Overlay { None, Settings, Emote, ModPrompt, Modifiers }
     private Overlay _overlay = Overlay.None;
     private int _dockSel, _setSel;
     private float _camZoom = 0.5f, _camX = 200f, _camY = 130f;
@@ -327,6 +327,7 @@ public partial class PsychOnlineScene
         if (PsychOnline.Reconnecting) return;
         var dock = Dock();
         if (_overlay == Overlay.Settings) { UpdateSettings(); return; }
+        if (_overlay == Overlay.Modifiers) { UpdateModifiers(); return; }
         if (_overlay == Overlay.ModPrompt) { UpdateModPrompt(); return; }
         if (_overlay == Overlay.Emote)
         {

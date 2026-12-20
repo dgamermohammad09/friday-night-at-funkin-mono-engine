@@ -68,6 +68,9 @@ public partial class OptionsScene : Scene
             T("Cache Assets", "When enabled, textures stay loaded between menus and songs so they load much faster (uses more video memory).", () => d.AssetCache,
                 v => { d.AssetCache = v; if (!v) SpriteSheetTextureCache.Purge(); }),
 #if !XBOX_UWP
+            new PrefItem { Name = "Game Files", Desc = "Reinstall the game files, or add custom art and music on top of them (or turn your custom files on and off).", Kind = PrefKind.Action, PcOnly = true,
+                Run = () => Game.Scenes.ChangeScene(new GameFilesScene(new OptionsScene())),
+                GetS = () => Engine.FsCI.Overlay.Installed ? (Engine.FsCI.Overlay.Enabled ? "CUSTOM ON" : "CUSTOM OFF") : null },
             new PrefItem { Name = "Launch in Fullscreen", Desc = "When enabled, the game starts in fullscreen mode (F11 toggles it at any time).", Kind = PrefKind.Toggle, PcOnly = true,
                 GetB = () => d.LaunchFullscreen, SetB = v => { d.LaunchFullscreen = v; if (v != Game.IsFullscreenAny) Game.ToggleFullscreen(true); } },
             new PrefItem { Name = "VSync", Desc = "When enabled, the game attempts to match the framerate with your monitor's refresh rate.", Kind = PrefKind.Toggle, PcOnly = true,
@@ -76,9 +79,17 @@ public partial class OptionsScene : Scene
                 GetF = () => d.FramerateCap <= 0 ? 1000 : d.FramerateCap, SetF = v => { d.FramerateCap = v >= 1000 ? 0 : (int)v; Game.ApplyDisplaySettings(); },
                 Presets = new float[] { 60, 120, 144, 240, 1000 }, Fmt = v => v >= 1000 ? "UNLIMITED" : $"{(int)v} FPS" },
 #endif
+#if XBOX_UWP
+            new PrefItem { Name = "Game Files", Desc = "Reinstall the game files, or add custom art and music on top of them (or turn your custom files on and off).", Kind = PrefKind.Action,
+                Run = () => Game.Scenes.ChangeScene(new GameFilesScene(new OptionsScene())),
+                GetS = () => Engine.FsCI.Overlay.Installed ? (Engine.FsCI.Overlay.Enabled ? "CUSTOM ON" : "CUSTOM OFF") : null },
+#endif
             new PrefItem { Name = "Back", Desc = "", Kind = PrefKind.Back },
         };
         if (InputManager.IsXboxFamily) _prefItems.RemoveAll(p => p.Name == "Button Icons");   // Xbox console: always Xbox icons
+#if XBOX_UWP
+        if (!Engine.GameFiles.IsEngineOnly) _prefItems.RemoveAll(p => p.Name == "Game Files");   // only the Store build installs game files
+#endif
     }
     private int _prefIndex;
     private float _prefScrollLerp;
@@ -168,9 +179,18 @@ public partial class OptionsScene : Scene
         HighscoreManager.SavePreferences();
     }
 
+    /// <summary>Opened from Psych Online room settings (OptionsState.onOnlineRoom): keep the room polled, leave back to it.</summary>
+    public static bool OnOnlineRoom;
+    private static Scene ExitScene()
+    {
+        if (OnOnlineRoom) { OnOnlineRoom = false; if (PsychOnline.Connected || PsychOnline.Reconnecting) { PsychOnline.Send("status", "In the Lobby"); return PsychOnlineScene.BackToRoom(null); } }
+        return new MainMenuScene();
+    }
+
     public override void Update(GameTime gameTime)
     {
         float dt = (float)gameTime.ElapsedGameTime.TotalSeconds;
+        if (OnOnlineRoom) PsychOnline.KeepAlive();
         _checkerScrollY -= dt * 30f;
         _checkAnimTimer += dt;
         if (_checkAnimTimer >= 1f / 24f) { _checkAnimTimer = 0; _checkAnimFrame++; }
@@ -240,14 +260,14 @@ public partial class OptionsScene : Scene
                     _inSaveData = true; _prefIndex = 0;
                     break;
                 case 4:
-                    Game.Scenes.ChangeScene(new MainMenuScene());
+                    Game.Scenes.ChangeScene(ExitScene());
                     break;
             }
         }
         if (Input.BackPressed)
         {
             Audio.PlaySound("cancelMenu");
-            Game.Scenes.ChangeScene(new MainMenuScene());
+            Game.Scenes.ChangeScene(ExitScene());
         }
     }
 

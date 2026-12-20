@@ -50,6 +50,7 @@ public partial class PlayScene
     private float _rainTime = 1f;
     private float _rainStart, _rainEnd;
     private bool _rainPassActive;
+    private FNF_MonoGame.Engine.PsychEngine.RuntimeShader _psyFilterFx;
 
     private static float EaseLinear(float t) => t;
     private static float EaseSineIn(float t) => 1f - MathF.Cos(t * MathF.PI / 2f);
@@ -400,7 +401,8 @@ public partial class PlayScene
     private void BeginRainWorldPass()
     {
         _rainPassActive = false;
-        if (!(_psActive || _bzActive) || RainEffect == null) return;
+        _psyFilterFx = PsychNotes || FNF_MonoGame.Gameplay.Character.PsychStageActive ? FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam.FilterShader() : null;
+        if (_psyFilterFx == null && (!(_psActive || _bzActive) || RainEffect == null)) return;
         var gd = Game.GraphicsDevice;
         if (_rainWorldRT == null || _rainWorldRT.IsDisposed)
             _rainWorldRT = new RenderTarget2D(gd, FNFGame.SCREEN_WIDTH, FNFGame.SCREEN_HEIGHT);
@@ -417,6 +419,14 @@ public partial class PlayScene
         _rainPassActive = false;
         var gd = Game.GraphicsDevice;
         gd.SetRenderTargets(_rainPrevTargets);
+        if (_psyFilterFx != null)
+        {   // Psych camGame.setFilters([new ShaderFilter(shader)]): uniforms come from the script (setShaderFloat ...)
+            _psyFilterFx.Prepare(_rainWorldRT);
+            sb.Begin(SpriteSortMode.Immediate, BlendState.Opaque, SamplerState.LinearClamp, null, null, _psyFilterFx.Effect);
+            sb.Draw(_rainWorldRT, new Rectangle(0, 0, FNFGame.SCREEN_WIDTH, FNFGame.SCREEN_HEIGHT), Color.White);
+            sb.End();
+            return;
+        }
 
         // FlxMath.remapToRange(songPosition, 0, music.length, start, end). Conductor.SongPosition and
         // MusicLength are both in seconds here (the original uses ms for both; the ratio is the same).

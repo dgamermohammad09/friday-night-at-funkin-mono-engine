@@ -3819,7 +3819,7 @@ public partial class PlayScene : Scene
 
 
 
-        _botplay = parameters.BotPlayMode;
+        _botplay = parameters.BotPlayMode || DevChainBot; // DevChainBot: FNF_DEV_FPCHAIN_BOT=1 (PlayScene.Prefetch.cs)
 
 
 
@@ -4283,6 +4283,8 @@ public partial class PlayScene : Scene
 
 
 
+    // OpenFL MULTIPLY on premultiplied art = blendFunc(DST_COLOR, ONE_MINUS_SRC_ALPHA): alpha 0 must leave the scene as is
+    // (WeekEnd 1 streetsBlazin.lua streetsMultiply at alpha 0 blacked the whole stage with Blend.Zero).
     private static readonly BlendState _phillyBlazinMultiplyBlend = new BlendState
 
 
@@ -4331,7 +4333,7 @@ public partial class PlayScene : Scene
 
 
 
-        ColorDestinationBlend = Blend.Zero,
+        ColorDestinationBlend = Blend.InverseSourceAlpha,
 
 
 
@@ -4379,7 +4381,7 @@ public partial class PlayScene : Scene
 
 
 
-        AlphaDestinationBlend = Blend.Zero,
+        AlphaDestinationBlend = Blend.InverseSourceAlpha,
 
 
 
@@ -4476,6 +4478,7 @@ public partial class PlayScene : Scene
 
 
     {
+        public object shader => FNF_MonoGame.Engine.PsychEngine.ShaderFunctions.GetForSprite(Name); // FlxSprite.shader (setSpriteShader)
         public int Seq = ++s_propSeq; // creation order; tie-break for equal zIndex (Stage.refresh is a stable sort)
 
 
@@ -4548,6 +4551,10 @@ public partial class PlayScene : Scene
         /// <summary>Psych Lua sprites only (null otherwise): flixel offset (set by updateHitbox) and hitbox size
         /// (null = untrimmed frame size). Visual left = x - offset + frameW/2*(1-scale) + trim*scale.</summary>
         public float? PsychOffsetX, PsychOffsetY, PsychHitW, PsychHitH;
+        /// <summary>FlxSprite.origin when a script set it (null = centred, flixel centerOrigin on graphic load / updateHitbox).</summary>
+        public float? PsychOriginX, PsychOriginY;
+        /// <summary>loadGraphic(obj, image, gridX, gridY) tile frames (null = not a grid graphic).</summary>
+        public List<Rectangle> PsychGridFrames;
         /// <summary>ModchartSprite.animOffsets (addOffset); playAnim applies offset.set(animOffsets[name]).</summary>
         public Dictionary<string, Vector2> PsychAnimOffsets;
 
@@ -4688,6 +4695,9 @@ public partial class PlayScene : Scene
         public bool FlipY;
         // Psych Lua/HScript exact names (flixel FlxSprite): color (RGB int, via OverlayColor tint), offset.x/y (flixel offset)
         public PsychOffsetView offset => new PsychOffsetView(this);
+        /// <summary>FlxSprite.origin (rotation/scale pivot inside the frame); default = frame centre.</summary>
+        public HxPoint origin => new HxPoint(() => PsychOriginX ?? PlayScene.PsychFrameCenter(this).X, v => PsychOriginX = v,
+                                             () => PsychOriginY ?? PlayScene.PsychFrameCenter(this).Y, v => PsychOriginY = v);
         /// <summary>FlxObject.scrollFactor (getProperty('spr.scrollFactor.x')).</summary>
         public HxPoint scrollFactor => new HxPoint(() => ScrollX, v => ScrollX = v, () => ScrollY, v => ScrollY = v);
         public sealed class PsychOffsetView
@@ -4715,6 +4725,7 @@ public partial class PlayScene : Scene
             {
                 if (value is HxFlxCamera hc) { CameraObj = hc; Camera = "hxcam"; }
                 else if (value is FNF_MonoGame.Engine.PsychEngine.PsychCamera pc) { CameraObj = null; Camera = pc == FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam ? "hud" : pc == FNF_MonoGame.Engine.PsychEngine.PsychCamera.OtherCam ? "other" : "game"; }
+                else if (value is string cvName && FNF_MonoGame.Engine.PsychEngine.MusicBeatState.Variables.TryGetValue(cvName, out var cv) && cv is HxFlxCamera vc) { CameraObj = vc; Camera = "hxcam"; } // LuaUtils.cameraFromString: setVar'd FlxCamera (VS Impostor anotherCam/evilCam)
                 else if (value is string str) { CameraObj = null; Camera = str; }
             }
         }
@@ -4727,7 +4738,7 @@ public partial class PlayScene : Scene
         public string CurrentAnimation;
         public int CurrentFrame;
         public float AnimTimer;
-        public bool AnimPlaying = true;
+        public bool AnimPlaying = true; public PsychAnimFacade animation => (FNF_MonoGame.Engine.PsychEngine.MusicBeatState.GetTargetInstance() as PlayScene)?.PropAnimation(this); // HScript getLuaObject(tag).animation.curAnim
         public Dictionary<string, ModchartAnimation> Animations;
 
         public event Action<string> OnAnimationFinished;
@@ -4742,6 +4753,9 @@ public partial class PlayScene : Scene
         public float scaleX { get => ScaleX; set => ScaleX = value; }
         public float scaleY { get => ScaleY; set => ScaleY = value; }
         public float angle { get => Angle; set => Angle = value; }
+        /// <summary>FlxSprite.antialiasing (Psych sprites; false = nearest sampling, see PropSampler).</summary>
+        public bool PsychAntialiasing = true;
+        public bool antialiasing { get => PsychAntialiasing; set => PsychAntialiasing = value; }
         public bool flipX { get => FlipX; set => FlipX = value; }
         public bool flipY { get => FlipY; set => FlipY = value; }
         public bool visible { get => Visible; set => Visible = value; }
@@ -7998,6 +8012,7 @@ public partial class PlayScene : Scene
 
 
     {
+        FNF_MonoGame.Engine.AssetManager.Generation++; // LoadTexture generation of this song (stage texture purge at ready)
 
 
 
@@ -8116,7 +8131,7 @@ public partial class PlayScene : Scene
             && (global::FNF_MonoGame.Engine.FsCI.DirectoryExists(System.IO.Path.Combine(FNF_MonoGame.Engine.AssetManager.ContentRoot, "songs", $"{_songName.Replace('-', '_')}_{_selectedCharacterVariation}", "charts"))
                 || FNF_MonoGame.Engine.VSliceMods.Resolve($"songs/{_songName.Replace('-', '_')}_{_selectedCharacterVariation}/charts/meta.json") != null)) // V-Slice mod variation (QT blissful 'pico')
             chartSong = $"{_songName.Replace('-', '_')}_{_selectedCharacterVariation}";
-        _chart = Chart.Load(chartSong, Assets, _currentDifficulty, _modPath); PsoOverrideChart(); // Psych Online: play the room's exact Psych chart (PlayScene.PsychOnline.cs)
+        _chart = Chart.Load(chartSong, Assets, _currentDifficulty, _modPath); PsoOverrideChart(); FNF_MonoGame.Gameplay.Note.SongRgbDisabled = _chart?.PsychDisableNoteRGB ?? false; // Psych Online: play the room's exact Psych chart (PlayScene.PsychOnline.cs)
 
 
 
@@ -8650,7 +8665,7 @@ public partial class PlayScene : Scene
 
 
 
-    private void ProcessPlayLoadPhase()
+    private void ProcessPlayLoadPhaseCore()
 
 
 
@@ -9746,7 +9761,7 @@ public partial class PlayScene : Scene
 
 
 
-                LoadCharacters();
+                LoadCharacters(); SpriteSheet.PoolBucket = null; if (SpriteSheet.PoolEnd() is int __unused && __unused > 0) Console.WriteLine($"[RETRY] {__unused} pooled sheets unused -> disposed");
 
 
 
@@ -14977,7 +14992,7 @@ public partial class PlayScene : Scene
 
 
 
-        _boyfriend.LoadSprites(Game);
+        _boyfriend.PoolBucket = SpriteSheet.PoolBucket = $"bf|{playerName}|{playerSprite}"; _boyfriend.LoadSprites(Game);
         if (__psoSkinR != null) { FNF_MonoGame.Engine.PsychEngine.PsychMods.CurrentModDirectory = __psoModR; Character.PsychStageActive = __psoPrevActive; }
 
 
@@ -14994,7 +15009,7 @@ public partial class PlayScene : Scene
 
 
 
-        _boyfriend.CreateNormalChar(Game, Assets);
+        _boyfriend.CreateNormalChar(Game, Assets); SpriteSheet.PoolBucket = null;
 
 
 
@@ -15076,7 +15091,7 @@ public partial class PlayScene : Scene
 
 
 
-        _opponent.LoadSprites(Game);
+        _opponent.PoolBucket = SpriteSheet.PoolBucket = $"dad|{opponentName}|{opponentSprite}"; _opponent.LoadSprites(Game);
         if (__psoSkinL != null) { FNF_MonoGame.Engine.PsychEngine.PsychMods.CurrentModDirectory = __psoModL; Character.PsychStageActive = __psoPrevActive; }
 
 
@@ -15093,7 +15108,7 @@ public partial class PlayScene : Scene
 
 
 
-        _opponent.CreateNormalChar(Game, Assets);
+        _opponent.CreateNormalChar(Game, Assets); SpriteSheet.PoolBucket = null;
 
 
 
@@ -15197,7 +15212,7 @@ public partial class PlayScene : Scene
 
 
 
-                "nene" or "nene-christmas" or "nene-tankmen" or "nene-speakers" or "nene-dark" or "nene-pixel" => new Nene(gfSprite, 370, 80),
+                "nene" or "nene-christmas" or "nene-tankmen" or "nene-speakers" or "nene-dark" or "nene-pixel" when !PsychModStageOwnsGf => new Nene(gfSprite, 370, 80),
 
 
 
@@ -15277,7 +15292,7 @@ public partial class PlayScene : Scene
 
 
 
-            _girlfriend.LoadSprites(Game);
+            _girlfriend.PoolBucket = SpriteSheet.PoolBucket = $"gf|{gfName}|{gfSprite}"; _girlfriend.LoadSprites(Game);
 
 
 
@@ -15293,7 +15308,7 @@ public partial class PlayScene : Scene
 
 
 
-            _girlfriend.CreateNormalChar(Game, Assets);
+            _girlfriend.CreateNormalChar(Game, Assets); SpriteSheet.PoolBucket = null;
 
 
 
@@ -21489,6 +21504,7 @@ public partial class PlayScene : Scene
 
 
     {
+        if (PsychModStageOwnsGf) return; // Psych: ABotSpeaker exists only in its hardcoded PhillyStreets/PhillyBlazin stage classes
 
 
 
@@ -45765,12 +45781,12 @@ public partial class PlayScene : Scene
 
 
 
+        var __fs = FrameLog.Begin();
         if (PsychNotes) { StartSongAudio(); DispatchStartSong(); } // PlayState.startSong: playMusic before stage.startSong/onSongStart (songLength = inst length)
-
-
-
-        else { DispatchStartSong(); StartSongAudio(); }
+        else { DispatchStartSong(); if (FrameLog.Enabled) FrameLog.Event("startSong dispatch", FrameLog.Since(__fs)); StartSongAudio(); }
+        if (FrameLog.Enabled) FrameLog.Event("startSong audio", FrameLog.Since(__fs));
         StartSongPart2();
+        if (FrameLog.Enabled) FrameLog.Event("startSong part2", FrameLog.Since(__fs));
     }
     /// <summary>Opens the song tracks; with Audio.PrepareOnly it only pre-opens the readers (loading phase).</summary>
     private void StartSongAudio()
@@ -49399,8 +49415,9 @@ public partial class PlayScene : Scene
 
     {
         VideoDestroy(); // stop a playing video cutscene (VideoCutscene.destroyVideo)
+        FNF_MonoGame.Engine.PsychEngine.LuaImageCache.ReleaseAll(); // song-scoped Lua graphics back to the shared LRU
         StopPauseMusicV();
-        Audio.ClearPrepared();
+        if (!_keepPreparedAudio) Audio.ClearPrepared(); // retry in place: the restarted song takes the readers pre-opened at the game over confirm
 
 
 
@@ -49793,6 +49810,7 @@ public partial class PlayScene : Scene
 		{
 			float num = (float)gameTime.ElapsedGameTime.TotalSeconds; _rawDt = num; num *= SceneTimeScale; // practice playback rate
 			FlxVideo.UpdateAll();
+			if (_updTrace && ++_updTraceU % 60 == 0) Console.WriteLine($"[UPDTRACE] upd n={_updTraceU} dt={num:F4} sub={CustomSubstate.Instance?.GetType().Name}:{CustomSubstate.Instance?.IsActive}:{CustomSubstate.Instance?.PausesGame} load={_playLoading} paused={_paused} vid={(_vid != null)} go={_gameOver} cd={_countdownActive} dlg={_dialogueActive}");
 			UpdateModchartTweens(num);
 			_lastDelta = num;
 			if (!_paused) StopPauseMusicV();
@@ -49805,6 +49823,10 @@ public partial class PlayScene : Scene
 				if (instance.PendingClose) { instance.Close(); }
 				else if (instance.PausesGame)
 				{
+					// flixel plugins/cameras still update under a pausing substate: Lua timers/tweens started by the substate
+					// (dialogue typewriter, closing fades) and camera flash/fade keep running
+					FNF_MonoGame.Engine.PsychEngine.LuaTweenManager.Update(num);
+					if (PsychNotes) UpdatePsychCameras(num);
 					return;
 				}
 			}
@@ -49819,6 +49841,7 @@ public partial class PlayScene : Scene
 				ProcessPlayLoadPhase();
 				return;
 			}
+			RetryFadeTick(num); _vsIntroT += num; // Strumline.fadeInArrows tweens: FlxG.elapsed clock from create, like the countdown (global tween manager keeps running while paused)
 			MpUpdate(num); // multiplayer: network + input routing (PlayScene.Multiplayer.cs)
 			if (_2hotGunCocked)
 			{
@@ -49882,10 +49905,10 @@ public partial class PlayScene : Scene
 						}
 					}
 				}
-				else if (!_gameOver && QsMayPause && !_vsHoldCountdown) // PlayState.pause: mayPauseGame (QT sawblade sequence); Standard pause needs isInCountdown (not while a script holds the countdown)
+				else if (!_gameOver && QsMayPause && !_vsHoldCountdown && !PsychPauseStopped(num2 || flag)) // PlayState.pause: mayPauseGame (QT sawblade sequence); Standard pause needs isInCountdown (not while a script holds the countdown)
 				{
 					_paused = true;
-					CallOnLuas("onPause");
+					if (!_psychOnPauseCalled) CallOnLuas("onPause"); _psychOnPauseCalled = false;
 					bool flag4 = _weekSongs != null;
 					string weekName2 = (flag4 ? _weekId : null);
 					base.Game.Discord?.SetPaused(_songName, _currentDifficulty, flag4, weekName2, _practiceMode, _botplay);
@@ -49948,8 +49971,10 @@ public partial class PlayScene : Scene
 			_cameraBopMultiplier = 1f + (_cameraBopMultiplier - 1f) * num5;
 			_hudZoomAdd *= num5;
 			float num6 = _isPsychEngineStage ? 1f - MathF.Exp(-num * 0.04f * cameraSpeed / (1f / 60f)) /* PsychCamera.updateFollowDelta, followLerp = 0.04 * cameraSpeed */ : 1f - MathF.Pow(1f - 0.04f, num * 60f); // FlxCamera.updateFollow: 1 - (1 - followLerp)^(elapsed*60), followLerp = Constants.DEFAULT_CAMERA_FOLLOW_RATE (0.04)
-			if (!_camFollowTweening) _camWorldX += (_camTargetWorldX - _camWorldX) * num6; // FlxG.camera.target = null while tweening
-			if (!_camFollowTweening) _camWorldY += (_camTargetWorldY - _camWorldY) * num6;
+			var __tgo = PsychNotes ? FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameTargetObj : null;   // camGame.target = script FlxObject: follow its midpoint (camFollow is 1x1)
+			float __tgx = __tgo != null ? __tgo.x + (__tgo.width - 1f) / 2f : _camTargetWorldX, __tgy = __tgo != null ? __tgo.y + (__tgo.height - 1f) / 2f : _camTargetWorldY;
+			if (!_camFollowTweening && !(PsychNotes && FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameNoTarget)) _camWorldX += (__tgx - _camWorldX) * num6; // FlxG.camera.target = null while tweening
+			if (!_camFollowTweening && !(PsychNotes && FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameNoTarget)) _camWorldY += (__tgy - _camWorldY) * num6;
 			if (!_hasJsonStage)
 			{
 				_cameraTargetX = _camTargetWorldX - 640f;
@@ -50034,6 +50059,7 @@ public partial class PlayScene : Scene
 					{
 					case "weekend-1-lightcan":
 						_opponent.PlayAnimationLocked("lightCan"); // darnell.hxc playAnimation('lightCan', true, true)
+						AbotReactToNoteKind(note.Kind); // nene.hxc onNoteHit -> moveByNoteKind: lightcan -> movePupilsLeft (hit event reaches every character)
 						/* sound scheduled before the note: darnell.hxc onNoteIncoming (PlayScene.TwoHot.cs) */
 						break;
 					case "weekend-1-kickcan":
@@ -50202,7 +50228,7 @@ public partial class PlayScene : Scene
 			DevForceDeathTick();
 			if (_health <= 0f && !_gameOver && !_practiceMode)
 			{
-				StartGameOverV(); // GameOverSubState.hx
+				StartGameOverV(num); // GameOverSubState.hx
 			}
 			if (_practiceMode && _health <= 0f)
 			{
@@ -50225,6 +50251,7 @@ public partial class PlayScene : Scene
 			bool num13 = instLenBH > 0.0 ? _conductor.SongPosition >= instLenBH : _conductor.SongPosition > num12 + 2.0; // FlxSound.onComplete = playback reached the inst end (DynamicSoundEffectInstance stays 'Playing' when starved, so MusicPlaying alone ended songs 5 s late)
 			bool flag6 = !base.Audio.MusicPlaying && _conductor.SongPosition > 3.0;
 			bool flag7 = _conductor.SongPosition > Math.Max(num12, instLenBH) + 5.0 && _conductor.SongPosition > 3.0;
+			if (ResultsZoomUpdate(num)) { DispatchUpdatePost(num); return; } // zoomIntoResultsScreen running (PlayScene.Retry.cs)
 			if (((num13 && (flag6 || instLenBH > 0.0)) || flag7 || _forceEndSong) && !_gameOver)
 			{
 				DevBh2EndLog();
@@ -50235,8 +50262,19 @@ public partial class PlayScene : Scene
 				if (BlazinEndCutsceneBlocks()) return; // blazin.hxc ending video (story mode)
 				if (MpEndSong()) return; // versus results (PlayScene.Multiplayer.cs)
 				if (W5EggnogEndBlocks()) return; // eggnog -> Lights_Shut_off (story)
-				CallOnLuas("onEndSong");
+				// PlayState.endSong: onEndSong Function_Stop holds the end (Tabi endCutscene.lua startVideo -> the video's finish
+				// callback calls endSong again). Held = no re-check every frame until endSong() / the video ends (_forceEndSong).
+				endingSong = true; // PlayState.endSong: endingSong = true before onEndSong
+				string endRet = (_psyEndHeld && !_forceEndSong) ? FNF_MonoGame.Engine.PsychEngine.FunkinLua.Function_Stop : CallOnLuas("onEndSong");
+				if (endRet == FNF_MonoGame.Engine.PsychEngine.FunkinLua.Function_Stop || endRet == FNF_MonoGame.Engine.PsychEngine.FunkinLua.Function_StopAll)
+				{
+					_psyEndHeld = true; _forceEndSong = false;
+					DispatchUpdatePost(num);
+					Input.GameplayMode = true;
+					return;
+				}
 				base.Audio.StopVoices();
+				UseChartTotalNotes(); // PlayState.regenNoteData: tallies.totalNotes = every scoreable player note of the chart
 				float num14 = ((_totalNotes == 0) ? 0f : (Math.Clamp((float)_totalNotesHit / (float)_totalNotes, 0f, 1f) * 100f));
 				string rank = HighscoreManager.CalculateRank(_tallySick, _tallyGood, _tallyMissed, _totalNotes) ?? "SHIT"; // Scoring.calculateRank (tallyCompletion), was the hit ratio
 				string prevRankForResults = HighscoreManager.GetRank(_songName, _currentDifficulty); // PlayState.endSong: prevScoreData = getSongScore() BEFORE the save
@@ -50250,7 +50288,7 @@ public partial class PlayScene : Scene
 					playStateParams2.SongName = _weekSongs[num15];
 					playStateParams2.WeekSongIndex = num15;
 					playStateParams2.AccumulatedScore = _weekAccumulatedScore + _score;
-					base.Game.Scenes.ChangeScene(new PlayScene(playStateParams2));
+					NextStorySong(playStateParams2); // skipNextTransIn/Out: no transition (PlayScene.Retry.cs)
 					return;
 				}
 				if (_weekId != null)
@@ -50258,7 +50296,7 @@ public partial class PlayScene : Scene
 					int score = _weekAccumulatedScore + _score;
 					HighscoreManager.SaveWeekScore(_weekId, _currentDifficulty, score);
 				}
-				{ var resScene = CreateResultsScene(isNewHighscore); resScene.CharacterId = _chart?.PlayerCharacter; resScene.IsPracticeMode = _practiceMode; resScene.IsBotPlayMode = _botplay && !_devLegitResults; resScene.PrevRankString = prevRankForResults; resScene.HasPrevRank = true; base.Game.Scenes.ChangeScene(resScene); } // story: talliesLevel/campaignScore/campaignTitle (PlayScene.StoryResults.cs)
+				{ var resScene = CreateResultsScene(isNewHighscore); resScene.CharacterId = _chart?.PlayerCharacter; resScene.IsPracticeMode = _practiceMode; resScene.IsBotPlayMode = _botplay && !_devLegitResults; resScene.PrevRankString = prevRankForResults; resScene.HasPrevRank = true; ResultsZoomBegin(() => base.Game.Scenes.SwitchSceneInstant(resScene)); } // zoomIntoResultsScreen -> moveToResultsScreen (PlayScene.Retry.cs) // story: talliesLevel/campaignScore/campaignTitle (PlayScene.StoryResults.cs)
 			}
 			SetOnLuas("botPlay", _botplay); // PlayState.update: setOnScripts('botPlay', cpuControlled)
 			DispatchUpdatePost(num); // onUpdatePost once per frame (was also called directly here = twice)
@@ -50385,6 +50423,7 @@ public partial class PlayScene : Scene
             var cd = _countdownStep switch { 0 => Countdown.Three, 1 => Countdown.Two, 2 => Countdown.One, 3 => Countdown.Go, _ => Countdown.Start };
 
             DispatchCountdownTick(cd, PsychNotes ? _countdownStep : num);
+            if (PsychNotes) PsychOrderCountdownTick(_countdownStep); // ready/set/go sprites -> null member slots before noteGroup
             CallOnLuas("onCountdownTick", PsychNotes ? _countdownStep : num); // PlayState.startCountdown: callOnLuas('onCountdownTick', [swagCounter]) 0..4
             // V-Slice: the Conductor runs during the countdown (songPosition from -5 beats), so beats -4..-1 make every
             // Bopper dance (Bopper.onBeatHit). Offset by -1000 (even) keeps the parity for danceEvery 2 and avoids the
@@ -51870,7 +51909,7 @@ public partial class PlayScene : Scene
 
                     int focusChar = CamMovementFocus(ParseFocusChar(ev.Value)); // PSO Camera Movement option
                     string charName = focusChar == 0 ? "boyfriend" : (focusChar == 1 ? "dad" : "gf");
-                    if ((!PsychNotes || ev.Time <= 0.0005) && PsychCameraTarget(focusChar) is Microsoft.Xna.Framework.Vector2 psychCamPt) { _camTargetWorldX = psychCamPt.X; _camTargetWorldY = psychCamPt.Y; } // Psych songs: later moves come from sectionHit (every section)
+                    if ((!PsychNotes || (ev.Time <= 0.0005 && !_isCameraOnForcedPos)) && PsychCameraTarget(focusChar) is Microsoft.Xna.Framework.Vector2 psychCamPt) { _camTargetWorldX = psychCamPt.X; _camTargetWorldY = psychCamPt.Y; } // Psych songs: later moves come from sectionHit (every section); the t=0 move = startCountdown's moveCameraSection, which runs BEFORE onCreatePost, so a 'Camera Follow Pos' forced there wins
                     if (!PsychNotes) CallOnScripts("onMoveCamera", charName); // Psych songs: moveCameraSection in sectionHit (PlayScene.BaseStage.cs)
                     W6AbotPixelFocus(focusChar); // nene-pixel.hxc onSongEvent(FocusCamera)
                     // nene.hxc onSongEvent(FocusCamera): char 0 -> movePupilsRight, char 1 -> movePupilsLeft
@@ -53439,7 +53478,7 @@ public partial class PlayScene : Scene
 
                         var (val1, val2) = GetPsychEventValues(ev.Value);
 
-                        if (float.TryParse(val1, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float speedMult))
+                        if (!(_mpPso && _psoSpeedConstant) && float.TryParse(val1, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float speedMult)) // PSO: skipped when songSpeedType == constant
 
                         {
 
@@ -53763,6 +53802,8 @@ public partial class PlayScene : Scene
 
                 for (int __bn = 0; __bn < 32; __bn++) { // hit every due note (a frame hitch can make several due at once)
                 var note = _noteField.GetBotplayNote(lane, adjustedPos); if (note != null && Dev2hotSkipBotNote(note)) note = null; // dev hook FNF_SKIP_FIREGUN_AT
+                if (note != null && Is2hotBotFiregunWaitingForCock(note, adjustedPos)) break; // cockgun due in the same frame goes first (time order)
+                if (note != null && Is2hotFiregunCancel(note)) break; // 2hot.hxc onNoteHit: un-cocked firegun -> event.cancelEvent(), bot retries next frame
 
 
 
@@ -54130,7 +54171,7 @@ public partial class PlayScene : Scene
 
 
 
-                var note = _noteField.GetHittableNote(lane, ReplayPos(lane, adjustedPos));
+                var note = _noteField.GetHittableNote(lane, ReplayPos(lane, adjustedPos)); bool fg2hotCancel = Is2hotFiregunPressCancelled(lane, note); // 2hot: un-cocked firegun press = cancelled hit (confirm only)
 
 
 
@@ -54162,7 +54203,8 @@ public partial class PlayScene : Scene
 
 
 
-                if (note != null)
+                if (fg2hotCancel) { }
+                else if (note != null)
 
 
 
@@ -56666,7 +56708,7 @@ public partial class PlayScene : Scene
 
 
 
-                    _2hotGunCocked = true;
+                    _2hotGunCocked = !_2hotDevNoCock; // (dev FNF_UNCOCK_AT keeps it un-cocked)
 
 
 
@@ -59188,6 +59230,7 @@ public partial class PlayScene : Scene
 
 
     {
+        PreparePsychAnimateSheets(spriteBatch.GraphicsDevice); PrepareLuaTextBitmaps(spriteBatch); // FlxText bitmaps (render-target work before any batch of the frame)
 
 
 
@@ -59219,6 +59262,7 @@ public partial class PlayScene : Scene
 
 
 
+        if (_playLoading && KeepPreviousFrame) return; // next story song: the previous song's last frame stays on screen while loading (PlayScene.Retry.cs)
         if (_playLoading)
 
 
@@ -60421,7 +60465,7 @@ public partial class PlayScene : Scene
 
 
 
-                            var gfScreen = WorldToScreen(_girlfriend.Position.X, _girlfriend.Position.Y, _gfCharScroll.X, _gfCharScroll.Y);
+                            var gfScreen = WorldToScreen(_girlfriend.Position.X, _girlfriend.Position.Y, GfDrawScroll.X, GfDrawScroll.Y);
 
 
 
@@ -60885,7 +60929,7 @@ public partial class PlayScene : Scene
 
 
 
-                var gfScreen = WorldToScreen(_girlfriend.Position.X, _girlfriend.Position.Y, _gfCharScroll.X, _gfCharScroll.Y);
+                var gfScreen = WorldToScreen(_girlfriend.Position.X, _girlfriend.Position.Y, GfDrawScroll.X, GfDrawScroll.Y);
 
 
 
@@ -62408,9 +62452,9 @@ public partial class PlayScene : Scene
         Game.GraphicsDevice.ScissorRectangle = prevScissor;
         BlazinDrawCameraFx(spriteBatch);
         EndRainWorldPass(spriteBatch, zoom);
-        W6DrawGameFilter(spriteBatch); SsfDrawGameOverlay(spriteBatch); // week 6 RetroCameraFade on camGame
+        W6DrawGameFilter(spriteBatch); RetryFadeDraw(spriteBatch); ResultsZoomDraw(spriteBatch); SsfDrawGameOverlay(spriteBatch); // week 6 RetroCameraFade on camGame
         DrawPsychCamFx(spriteBatch, FNF_MonoGame.Engine.PsychEngine.PsychCamera.GameCam, true); // Psych camGame alpha/visible/flash/fade
-        DrawHxExtraCameras(spriteBatch); // HScript FlxCameras added between camGame and camHUD
+        DrawCamerasAfterGame(spriteBatch); // HScript FlxCameras in FlxG display-list order (PlayScene.HxFlixel.cs)
 
 
 
@@ -62573,9 +62617,9 @@ public partial class PlayScene : Scene
 
 
 
-        _psyPopsDrawn = false; if (UsePsychHud) { PsychDrawHudMembers(spriteBatch, true); if (!_psyPopsDrawn) PsyPopsDraw(spriteBatch); DrawHUD(spriteBatch); } // Psych comboGroup is below uiGroup // Psych: uiGroup is drawn below noteGroup
+        _psyPopsDrawn = false; if (UsePsychHud) { PsychDrawHudMembers(spriteBatch, true); if (!_psyPopsDrawn) PsyPopsDraw(spriteBatch); DrawHUD(spriteBatch); PsychDrawHudMembers(spriteBatch, false, false, true); } // Psych comboGroup is below uiGroup // Psych: uiGroup is drawn below noteGroup
         W6PixelHudBegin(spriteBatch, hudMatrix); // pixel note style: antialiasing=false (nearest), no atlas bleed
-        { var __pf = FNF_MonoGame.Engine.PerfStats.Begin(); DrawNoteField(spriteBatch); FNF_MonoGame.Engine.PerfStats.End(5, __pf); }
+        if (!(PsychNotes && _psyStrumCam != null && HxCameraFrontEnd.Extra.Contains(_psyStrumCam))) { var __pf = FNF_MonoGame.Engine.PerfStats.Begin(); DrawNoteField(spriteBatch); FNF_MonoGame.Engine.PerfStats.End(5, __pf); }
         W6PixelHudEnd(spriteBatch, hudMatrix);
 
 
@@ -62864,7 +62908,7 @@ public partial class PlayScene : Scene
         spriteBatch.End();
         EndPsychHudLayer(spriteBatch); DrawPsychCamFx(spriteBatch, FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam, false);
         } // W6HudVisible
-        W5HudEnd(spriteBatch, __w5Hud); DrawPsychOtherCamBars(spriteBatch); // composite the faded HUD layer (camHUD.alpha); Psych camOther bars (drawn after camHUD)
+        W5HudEnd(spriteBatch, __w5Hud); DrawCamerasAfterHud(spriteBatch); // composite the faded HUD layer (camHUD.alpha); Psych camOther bars (drawn after camHUD)
 
 
 
@@ -64281,9 +64325,12 @@ public partial class PlayScene : Scene
 
 
         if (DrawPsychCharacterProp(spriteBatch, prop)) return;
+        if (DrawPsychAnimateProp(spriteBatch, prop)) return;
+        if (DrawLuaTextProp(spriteBatch, prop)) return; // Lua/HScript text on camGame
         if (prop?.Texture == null || !prop.Visible)
             return;
 
+        BlendState __psyBlend = null; // Psych sprite ADD: same transform as every Psych sprite, only the blend state changes (batch kept)
         if (!string.IsNullOrWhiteSpace(prop.Blend))
 
 
@@ -64364,6 +64411,7 @@ public partial class PlayScene : Scene
 
 
 
+                if (prop.PsychOffsetX.HasValue && ReferenceEquals(blendState, BlendState.Additive)) __psyBlend = blendState; else {
                 DrawBlazinStaticProp(spriteBatch, prop, blendState);
 
 
@@ -64380,7 +64428,7 @@ public partial class PlayScene : Scene
 
 
 
-                return;
+                return; }
 
 
 
@@ -65120,7 +65168,7 @@ public partial class PlayScene : Scene
 
 
 
-        bool ptFx = PtBeginLightFx(spriteBatch, prop);
+        var __smp = SbSwap(spriteBatch, __psyBlend, PropSampler(prop)); bool ptFx = PtBeginLightFx(spriteBatch, prop);
         spriteBatch.Draw(
 
 
@@ -65194,7 +65242,7 @@ public partial class PlayScene : Scene
 
 
             0f);
-        PtEndLightFx(spriteBatch, ptFx);
+        PtEndLightFx(spriteBatch, ptFx); SbRestore(spriteBatch, __smp);
 
 
 
@@ -65290,7 +65338,7 @@ public partial class PlayScene : Scene
 
 
 
-        spriteBatch.Begin(samplerState: _worldSampler, blendState: blendState, transformMatrix: _worldZoomMatrix, rasterizerState: _worldClipRaster);
+        spriteBatch.Begin(samplerState: PropSampler(prop) ?? _worldSampler, blendState: blendState, transformMatrix: _worldZoomMatrix, rasterizerState: _worldClipRaster);
 
 
 
@@ -84636,7 +84684,10 @@ public partial class PlayScene : Scene
 
 
 
-                DrawNote(spriteBatch, x, y, noteSize, lane, note);
+                int hx = x, hy = y;   // Psych: a script write of note.x/y this frame (modcharts in onUpdatePost) replaces followStrumNote's
+                if (PsychNotes && note.ScriptXActive) hx = (int)Math.Round(note.ScriptX);
+                if (PsychNotes && note.ScriptYActive) hy = (int)Math.Round(note.ScriptY);
+                DrawNote(spriteBatch, hx, hy, noteSize, lane, note);
 
 
 
@@ -93734,7 +93785,7 @@ public partial class PlayScene : Scene
 
 
 
-                Game.Scenes.ChangeScene(new PlayScene(BuildParams()));
+                if (UseInPlaceRetry) RetryInPlace(BuildParams()); else Game.Scenes.ChangeScene(new PlayScene(BuildParams())); // PauseSubState: needsReset = true (PlayScene.Retry.cs)
 
 
 

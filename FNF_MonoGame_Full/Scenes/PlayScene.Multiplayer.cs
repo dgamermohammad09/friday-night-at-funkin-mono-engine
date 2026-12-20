@@ -184,7 +184,7 @@ public partial class PlayScene
     private void MpProcessOpponentHuman()
     {
         double pos = _conductor.SongPosition + (_globalOffset / 1000.0);
-        bool bot = MpBotDev && (_mpLocal || !MultiplayerSession.IsHost);
+        bool bot = (MpBotDev && (_mpLocal || !MultiplayerSession.IsHost)) || (_mpPso && _psoBotSetting);
         for (int lane = 0; lane < 4; lane++)
         {
             bool pressed = _mpLocal ? MultiplayerInput.Pressed[1, lane] : Input.NotePressed[lane];

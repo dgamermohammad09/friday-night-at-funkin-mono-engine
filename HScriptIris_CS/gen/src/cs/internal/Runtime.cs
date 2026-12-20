@@ -672,12 +672,38 @@ namespace haxe.lang {
 		}
 		
 		
+		private static bool FnfPadOptional(global::System.Reflection.MethodBase[] methods, int methodLength, ref object[] args) {
+			int length = args.Length;
+			global::System.Reflection.ParameterInfo[] best = null;
+			for (int i = 0; i < methodLength; i++) {
+				var ps = methods[i].GetParameters();
+				if (ps.Length == length) return false;
+				if (ps.Length < length) continue;
+				bool opt = true;
+				for (int k = length; k < ps.Length; k++) if (!ps[k].IsOptional) { opt = false; break; }
+				if (opt && (best == null || ps.Length < best.Length)) best = ps;
+			}
+			if (best == null) return false;
+			var a2 = new object[best.Length];
+			global::System.Array.Copy(args, a2, length);
+			for (int k = length; k < best.Length; k++) {
+				object d = best[k].HasDefaultValue ? best[k].DefaultValue : null;
+				if (d is global::System.DBNull || d == global::System.Type.Missing) d = null;
+				a2[k] = d;
+			}
+			args = a2;
+			return true;
+		}
+		
+		
 		public static object callMethod(object obj, global::System.Reflection.MethodBase[] methods, int methodLength, object[] args) {
 			unchecked {
 				if (( methodLength == 0 )) {
 					throw ((global::System.Exception) (global::haxe.Exception.thrown("No available methods")) );
 				}
 				
+				// FNF port: C# optional parameters (no exact-arity overload) - pad the call with the defaults like Haxe optional args
+				if (FnfPadOptional(methods, methodLength, ref args)) { }
 				int length = ( args as global::System.Array ).Length;
 				object[] oargs = new object[length];
 				global::System.Type[] ts = new global::System.Type[length];

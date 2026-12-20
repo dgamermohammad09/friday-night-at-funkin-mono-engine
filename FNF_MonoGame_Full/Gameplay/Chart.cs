@@ -18,6 +18,12 @@ public class Chart
     public string DisplayName { get; set; }
     public float BPM { get; set; } = 120;
     public float Speed { get; set; } = 1.0f;
+    /// <summary>Psych SONG.arrowSkin: default strum/note sheet of the song (Note.reloadNote / StrumNote).</summary>
+    public string PsychArrowSkin { get; set; }
+    /// <summary>Psych SONG.disableNoteRGB: notes, strums and splashes skip the RGB palette shader.</summary>
+    public bool PsychDisableNoteRGB { get; set; }
+    /// <summary>Psych SONG.splashSkin: splash sheet when the note has no noteSplashData.texture.</summary>
+    public string PsychSplashSkin { get; set; }
     public double SongLength { get; set; } = 180; // seconds
     public string PlayerCharacter { get; set; } = "bf";
     public string OpponentCharacter { get; set; } = "dad";
@@ -130,6 +136,9 @@ public class Chart
                 // Try any chart file in the folder
                 var jsonFiles = global::FNF_MonoGame.Engine.FsCI.GetFiles(dataDir, "*.json")
                     .Where(f => !System.IO.Path.GetFileName(f).Equals("events.json", StringComparison.OrdinalIgnoreCase))
+                    // charts are named <song>[-<diff>].json: never pick a script data file (Tabi data/my-battle/cutscene.json)
+                    // just because it sorts first; prefer <song>-*.json, else any file
+                    .OrderBy(f => System.IO.Path.GetFileName(f).StartsWith(songName + "-", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                     .ToArray();
                 if (jsonFiles.Length > 0)
                     chartPath = jsonFiles[0];
@@ -148,7 +157,7 @@ public class Chart
             {
                 var chart = ParseLegacyFNFChart(chartFile, difficulty);
                 chart.SongName = songName;
-                chart.DisplayName = chartFile.Song.Song; chart.PsychChartPath = chartPath; chart.NeedsVoices = chartFile.Song.NeedsVoices; // SONG.song / Song.chartPath / needsVoices
+                chart.DisplayName = chartFile.Song.Song; chart.PsychArrowSkin = chartFile.Song.ArrowSkin; chart.PsychDisableNoteRGB = chartFile.Song.DisableNoteRGB; chart.PsychSplashSkin = chartFile.Song.SplashSkin; if (chart.PsychDisableNoteRGB) foreach (var dn in chart.Notes) dn.RgbDisabled = true; chart.PsychChartPath = chartPath; chart.NeedsVoices = chartFile.Song.NeedsVoices; // SONG.song / Song.chartPath / needsVoices
                 MergePsychEventsFile(chart, dataDir);
                 return chart;
             }
@@ -657,6 +666,7 @@ public class Note
     /// <summary>Psych runtime per-note alpha/visibility written by scripts on the spawned note (notes group).</summary>
     public float Alpha { get; set; } = 1f;
     public bool Visible { get; set; } = true;
+    public string PsychRating { get; set; } = "unknown";   // Psych Note.rating (set by popUpScore)
 
     public void CopyPsychFields(Note o)
     {
@@ -666,10 +676,13 @@ public class Note
         BlockHit = o.BlockHit; NoMissAnimation = o.NoMissAnimation; Alpha = o.Alpha; Visible = o.Visible;
     }
 
+    /// <summary>Psych Note constructor: SONG.disableNoteRGB -> rgbShader.enabled = false (set by PlayScene per song).</summary>
+    public static bool SongRgbDisabled;
+
     public void ResetPsychFields()
     {
         HitHealth = 0.02f; MissHealth = 0.1f; IgnoreNote = false; HitCausesMiss = false; LowPriority = false;
-        Texture = null; MultAlpha = 1f; NoteSplashDisabled = false; Rgb = null; RgbDisabled = false; SplashTexture = null; SplashAlpha = FNF_MonoGame.Engine.PsychEngine.ClientPrefs.Data.SplashAlpha; BlockHit = false; NoMissAnimation = false; Alpha = 1f; Visible = true;
+        Texture = null; MultAlpha = 1f; NoteSplashDisabled = false; Rgb = null; RgbDisabled = SongRgbDisabled; SplashTexture = null; SplashAlpha = FNF_MonoGame.Engine.PsychEngine.ClientPrefs.Data.SplashAlpha; BlockHit = false; NoMissAnimation = false; Alpha = 1f; Visible = true; PsychRating = "unknown";
     }
 }
 

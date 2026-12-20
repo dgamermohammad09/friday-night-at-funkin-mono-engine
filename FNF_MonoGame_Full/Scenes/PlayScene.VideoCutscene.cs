@@ -113,7 +113,7 @@ public partial class PlayScene
             // dev: end the song now (like the orig test module's ps.endSong(false)); music stopped as at a natural end
             _devEndSongDone = true; _forceEndSong = true;
             Audio.PauseMusic(); Audio.StopVoices();
-            Console.WriteLine($"[VIDEO] dev end song at {_conductor.SongPosition:F2}");
+            Console.WriteLine($"[VIDEO] dev end song at {_conductor.SongPosition:F2}"); FNF_MonoGame.Engine.DevPhaseShots.Mark("END");
         }
         if (_vidFinishT >= 0f)
         {

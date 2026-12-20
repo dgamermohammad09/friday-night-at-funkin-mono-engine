@@ -117,6 +117,26 @@ public static class PsychPaths
             ?? Path.Combine(_basePath, "sounds", path + ".ogg");
     }
 
+    /// <summary>Paths.returnSound(path, key[, library]): the cached Sound or null when the .ogg does not exist (scripts test
+    /// `sound != null &amp;&amp; sound.length &gt; 0`). Returns a stand-in exposing length (ms), not a playable sound.</summary>
+    public static ReturnedSound returnSound(string path, string key) => returnSound(path, key, null);
+    /// <summary>HScript Paths.image(key): FlxG.bitmap.add / loadGraphic accept the resolved path in this port.</summary>
+    public static string image(string key) => Image(key);
+    public static string image(string key, string library) => Image(key);
+    public static ReturnedSound returnSound(string path, string key, string library)
+    {
+        string rel = string.IsNullOrEmpty(path) ? key + ".ogg" : Path.Combine(path, key + ".ogg");
+        string full = ResolvePath(rel);
+        return full != null && global::FNF_MonoGame.Engine.FsCI.FileExists(full) ? new ReturnedSound(full) : null;
+    }
+
+    public sealed class ReturnedSound
+    {
+        public string path;
+        public double length = 1;
+        public ReturnedSound(string p) { path = p; }
+    }
+
     /// <summary>
     /// Get path to music.
     /// </summary>

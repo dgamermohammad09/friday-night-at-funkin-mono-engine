@@ -40,6 +40,7 @@ public partial class PlayScene
         while (_2hotCanSoundIdx < _2hotCanSounds.Count && now >= _2hotCanSounds[_2hotCanSoundIdx].Time)
         {
             Audio.PlaySound(_2hotCanSounds[_2hotCanSoundIdx].Sound);
+            if (_dev2hotLog != null) Console.WriteLine($"[2HOT] sfx {_2hotCanSounds[_2hotCanSoundIdx].Sound} target={_2hotCanSounds[_2hotCanSoundIdx].Time * 1000:F1} at={now * 1000:F1}");
             _2hotCanSoundIdx++;
         }
     }
@@ -59,7 +60,7 @@ public partial class PlayScene
         double ms = SongPositionSeconds * 1000.0;
         if (ms < t0 || ms > t1) return;
         var sb = new System.Text.StringBuilder();
-        sb.Append($"FR t={ms:F1} bf={_boyfriend?.CurrentAnimation}:{_boyfriend?.SpriteFrameIndex} dad={_opponent?.CurrentAnimation}:{_opponent?.SpriteFrameIndex} hp={_health:F3} cans={_2hotSpawnedCans.Count}");
+        sb.Append($"FR t={ms:F1} bf={_boyfriend?.CurrentAnimation}:{_boyfriend?.SpriteFrameIndex} dad={_opponent?.CurrentAnimation}:{_opponent?.SpriteFrameIndex} hp={_health:F3} pupil={_abotPupilSprite?.FrameIndex} cans={_2hotSpawnedCans.Count}");
         for (int i = 0; i < _2hotSpawnedCans.Count; i++)
         {
             if (_2hotCanStates[i] == CAN_STATE_DEAD) continue;
@@ -89,12 +90,60 @@ public partial class PlayScene
         _boyfriend.Alpha = visible ? 1f : 0f;
     }
 
-    private void Update2hotDarken(float dt)
+    // 2hot.hxc onNoteHit('weekend-1-firegun') with gunCocked == false calls event.cancelEvent(): PlayState skips the hit
+    // (botplay: processNotes `continue`, the bot retries every frame; player: goodNoteHit returns before hitNote, but
+    // processInputQueue still plays the strum confirm). The note stays alive and is missed when it leaves the hit window:
+    // NOTE_MISS -> 2hot.onNoteMiss (missNextCan + takeCanDamage) + pico-playable playCanExplodeAnim. In botplay
+    // PlayState.onNoteMiss (score/combo/miss sound) is skipped, only the script hooks run.
+    private readonly List<FNF_MonoGame.Engine.PsychEngine.Note> _2hotCancelledFireguns = new();
+    private bool Is2hotFiregunCancel(FNF_MonoGame.Engine.PsychEngine.Note note)
     {
-        Dev2hotTrace();
-        Update2hotFlicker(dt);
-        // 2hot.hxc / phillyStreets: spraycan + explosion atlases are cached when the song is created, so the first
-        // can spawn does not stall (the port used to load them lazily: ~500 ms hitch at the first kickCan).
+        if (note == null || _2hotGunCocked) return false;
+        if (!string.Equals(note.Kind, "weekend-1-firegun", StringComparison.OrdinalIgnoreCase)) return false; // only this kind is in 2hot.hxc's onNoteHit switch
+        if (!_2hotCancelledFireguns.Contains(note)) { _2hotCancelledFireguns.Add(note); Console.WriteLine($"[2HOT] Cannot fire gun! t={SongPositionSeconds * 1000:F1} note={note.Time * 1000:F1}"); }
+        return true;
+    }
+    /// <summary>Botplay hits lane by lane; PlayState.processNotes walks the notes in time order, so a cockgun that becomes
+    /// due in the same frame as the firegun (frame hitch) is hit first. Wait one frame for it instead of cancelling.</summary>
+    private bool Is2hotBotFiregunWaitingForCock(FNF_MonoGame.Engine.PsychEngine.Note note, double pos)
+    {
+        if (note == null || _2hotGunCocked || !string.Equals(note.Kind, "weekend-1-firegun", StringComparison.OrdinalIgnoreCase)) return false;
+        for (int l = 0; l < 4; l++)
+        {
+            var n = _noteField.GetBotplayNote(l, pos);
+            if (n != null && n != note && n.Time <= note.Time && string.Equals(n.Kind, "weekend-1-cockgun", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+    /// <summary>Player pressed an un-cocked firegun note: no hit, only Strumline.playConfirm (PlayState.processInputQueue).</summary>
+    private bool Is2hotFiregunPressCancelled(int lane, FNF_MonoGame.Engine.PsychEngine.Note note)
+    {
+        if (!Is2hotFiregunCancel(note)) return false;
+        _playerConfirmTimer[lane] = RECEPTOR_CONFIRM_DURATION; VsStrumHit(true, lane, null);
+        return true;
+    }
+    private void Update2hotCancelledFireguns()
+    {
+        for (int i = _2hotCancelledFireguns.Count - 1; i >= 0; i--)
+        {
+            var n = _2hotCancelledFireguns[i];
+            if (n.IsHit || n.Missed) { _2hotCancelledFireguns.RemoveAt(i); continue; } // hit later / missed by NoteField (player: OnNoteMiss)
+            if (!_botplay || _conductor == null || _conductor.SongPosition - n.Time <= Gameplay.NoteField.HitWindowS) continue;
+            // Botplay: NoteField never misses notes, so do processNotes' NOTE_MISS dispatch here (scripts only).
+            _2hotCancelledFireguns.RemoveAt(i);
+            n.Missed = true;
+            Console.WriteLine($"[2HOT] botplay firegun miss t={SongPositionSeconds * 1000:F1} note={n.Time * 1000:F1}");
+            _boyfriend?.PlayAnimationLocked("shootMISS");   // pico-playable.hxc playCanExplodeAnim
+            Audio.PlaySound("sounds/weekend1/Pico_Bonk");
+            _2hotGunCocked = false;                         // 2hot.hxc onNoteMiss
+            MissNext2hotCan();
+            Take2hotCanDamage();
+        }
+    }
+
+    /// <summary>Spraycan + explosion atlases (2hot.hxc caches them at create; called from PreloadBeforeSongStart).</summary>
+    private void Preload2hotCans()
+    {
         if (!_2hotPreloaded && _chart?.Notes != null)
         {
             _2hotPreloaded = true;
@@ -104,6 +153,16 @@ public partial class PlayScene
                 _2hotExplosionSheet ??= Engine.SpriteSheet.Load(Game, "images/weekend1/spraypaintExplosionEZ");
             }
         }
+    }
+
+    private void Update2hotDarken(float dt)
+    {
+        Dev2hotTrace();
+        Update2hotCancelledFireguns();
+        Update2hotFlicker(dt);
+        // 2hot.hxc / phillyStreets: spraycan + explosion atlases are cached when the song is created, so the first
+        // can spawn does not stall (the port used to load them lazily: ~500 ms hitch at the first kickCan).
+        Preload2hotCans();
         if (_conductor != null && !_countdownActive) Update2hotCanSounds();
         if (_2hotDarkenT < 0f) return;
         _2hotDarkenT += dt;

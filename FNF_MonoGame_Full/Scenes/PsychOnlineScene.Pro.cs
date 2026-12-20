@@ -8,6 +8,7 @@ using Microsoft.Xna.Framework.Input;
 using Newtonsoft.Json.Linq;
 using FNF_MonoGame.Engine;
 using FNF_MonoGame.Engine.Colyseus;
+using FNF_MonoGame.Engine.PsychEngine;
 
 namespace FNF_MonoGame.Scenes;
 
@@ -31,10 +32,12 @@ public partial class PsychOnlineScene
         if (_overlay == Overlay.None && _dockSel < n && dock[_dockSel].Id == "LEAVE") tip = "Hold B / ESC to leave the room.";
         var prompts = new List<ButtonPrompts.Prompt> { ButtonPrompts.Confirm("SELECT"), new(Buttons.X, "R", readyNow ? "UNREADY" : "READY"), new(Buttons.Y, "T", "CHAT"), new(Buttons.B, "ESC", "HOLD TO LEAVE") };
         if (PlayersOverflow) prompts.Insert(1, new(Buttons.RightStick, "PGDN", "PLAYERS"));
-        if (_overlay == Overlay.Settings) prompts = new() { ButtonPrompts.UpDown("MOVE"), ButtonPrompts.LeftRight("CHANGE"), ButtonPrompts.Confirm("SELECT"), ButtonPrompts.Back("CLOSE") };
+        if (ChatTyping) prompts = new() { new(Buttons.X, "BACKSPACE", "DELETE"), new(Buttons.A, "ENTER", "SEND"), new(Buttons.B, "ESC", "CANCEL") };
+        else if (_overlay == Overlay.Modifiers) prompts = new() { ButtonPrompts.UpDown("MOVE"), ButtonPrompts.LeftRight("CHANGE"), ButtonPrompts.Confirm("TOGGLE"), new(Buttons.Y, "R", "RESET"), ButtonPrompts.Back("BACK") };
+        else if (_overlay == Overlay.Settings) prompts = new() { ButtonPrompts.UpDown("MOVE"), ButtonPrompts.LeftRight("CHANGE"), ButtonPrompts.Confirm("SELECT"), ButtonPrompts.Back("CLOSE") };
         else if (_overlay == Overlay.Emote) prompts = new() { new(ButtonPrompts.DPadUpDown, "ARROWS", "SING"), ButtonPrompts.Confirm("HEY!"), ButtonPrompts.Back("CLOSE") };
         else if (_overlay == Overlay.ModPrompt) prompts = new();
-        ProUI.HintBar(Input, prompts, _statusTimer > 0f ? _status : tip);
+        ProUI.HintBar(Input, prompts, _statusTimer > 0f ? _status : ChatTyping ? "Chat message (max 300 characters). Commands: /help /roll /kick <name>" : tip);
     }
 
     private void ProDrawToasts()
@@ -49,10 +52,11 @@ public partial class PsychOnlineScene
         }
     }
 
-    // ------------------------------------------------------------------ room settings (RoomSettingsSubstate)
+    // ------------------------------------------------------------------ room settings (RoomSettingsSubstate, Psych Online 0.14.9)
     private sealed class SetRow { public string Label, Desc, Value; public bool? On; public bool Allowed = true; public Action Act; public Action<int> Lr; public bool Header; }
-    private int _stagePick = -1, _speedPick = -1, _kickPick;
+    private int _stagePick = -1, _kickPick, _modSel;
 
+    /// <summary>RoomSettingsSubstate items in the original order, names and descriptions (+ port extras under PLAYERS).</summary>
     private List<SetRow> SettingsRows()
     {
         var st = PsychOnline.State; bool perms = PsychOnline.HasPerms, owner = PsychOnline.IsHost;
@@ -63,26 +67,38 @@ public partial class PsychOnlineScene
         {
             new() { Header = true, Label = "ROOM" },
             new() { Label = "Public Room", Desc = "If enabled, this room will be publicly listed in the FIND tab.", On = !(st?.Bool("isPrivate") ?? true), Allowed = perms, Act = () => Msg("togglePrivate") },
-            new() { Label = "Only Network Players", Desc = "If enabled, only players registered to the network can join.", On = st?.Bool("networkOnly") ?? false, Allowed = perms, Act = () => Msg("toggleNetworkOnly") },
+            new() { Label = "Only Network Players", Desc = "If enabled, only registered players to the network can join.", On = st?.Bool("networkOnly") ?? false, Allowed = perms, Act = () => Msg("toggleNetworkOnly") },
             new() { Label = "Anarchy Mode", Desc = "This option gives other players host permissions.", On = st?.Bool("anarchyMode") ?? false, Allowed = perms, Act = () => Msg("anarchyMode") },
-            new() { Label = "Let Players Choose", Desc = "Gives other players permission to pick a song and stage.", On = st?.Bool("allPlayersChoose") ?? false, Allowed = perms, Act = () => Msg("togglePlayersCanChoose") },
+            new() { Label = "Let Players Choose", Desc = "This option gives other players permission to pick a song and stage.", On = st?.Bool("allPlayersChoose") ?? false, Allowed = perms, Act = () => Msg("togglePlayersCanChoose") },
             new() { Header = true, Label = "MATCH" },
             new() { Label = "Boyfriend Side", Desc = "Play on Boyfriend's side.", On = PsychOnline.SelfBfSide, Act = () => Msg("swapSides") },
-            new() { Label = "Team Mode", Desc = "Compete in teams rather than individually! Your performance is averaged with your teammate.", On = st?.Bool("teamMode") ?? false, Allowed = perms, Act = () => Msg("teamMode") },
+            new() { Label = "Team Mode", Desc = "Compete in Teams rather than individually! Your performance will be averaged with your teammate.", On = st?.Bool("teamMode") ?? false, Allowed = perms, Act = () => Msg("teamMode") },
             new() { Label = "One Lane Mode", Desc = "Everybody plays on the same side!", On = st?.Bool("royalMode") ?? false, Allowed = perms, Act = () => Msg("royalMode") },
         };
         if (st?.Bool("royalMode") ?? false)
-            l.Add(new() { Label = "One Lane: Opponent Side", Desc = "Everybody plays on the opponent side when enabled.", On = st?.Bool("royalModeDadSide") ?? false, Allowed = perms, Act = () => Msg("royalModeDadSide") });
-        l.Add(new() { Label = "Win Condition", Desc = PsychOnline.WinConditionDesc[wc], Value = PsychOnline.WinConditions[wc], Allowed = perms, Act = () => Msg("nextWinCondition"), Lr = d => Msg("nextWinCondition") });
-        if (_speedPick < 0) { float cur = PsychOnline.RoomSongSpeed; _speedPick = System.Array.FindIndex(PsychOnline.SongSpeeds, s => Math.Abs(s - cur) < 0.001f); if (_speedPick < 0) _speedPick = 5; }
-        l.Add(new() { Label = "Song Speed", Desc = "Game modifier for everyone in the room (Psych 'songspeed' = playback rate).", Value = PsychOnline.RoomSongSpeed.ToString("0.00") + "x", Allowed = perms,
-            Lr = d => { _speedPick = Math.Clamp(_speedPick + d, 0, PsychOnline.SongSpeeds.Length - 1); PsychOnline.SetGameplaySetting("songspeed", (double)PsychOnline.SongSpeeds[_speedPick]); } });
-        if (_stagePick < 0) { string cur = st?.Str("stageName") ?? ""; _stagePick = Math.Max(0, System.Array.FindIndex(PsychOnline.Stages, s => s.pso == cur)); }
-        bool stageDiff = (PsychOnline.Stages[_stagePick].pso ?? "") != (st?.Str("stageName") ?? "");
-        l.Add(new() { Label = "Stage", Desc = "Currently selected: " + PsychOnline.RoomStageTitle() + (stageDiff ? ".  Press A to apply." : ""), Value = PsychOnline.Stages[_stagePick].title, Allowed = choose,
-            Lr = d => _stagePick = (_stagePick + d + PsychOnline.Stages.Length) % PsychOnline.Stages.Length, Act = () => PsychOnline.SetStage(PsychOnline.Stages[_stagePick].pso) });
+            l.Add(new() { Label = "One Lane Mode Opponent Side", Desc = "Everybody plays on opponent side when enabled.", On = st?.Bool("royalModeDadSide") ?? false, Allowed = perms, Act = () => Msg("royalModeDadSide") });
         l.Add(new() { Label = "Hide Girlfriend", Desc = "Hides GF from the stage.", On = st?.Bool("hideGF") ?? false, Allowed = perms, Act = () => Msg("toggleGF") });
         l.Add(new() { Label = "Disable Skins", Desc = "Forbids players from using skins.", On = st?.Bool("disableSkins") ?? false, Allowed = perms, Act = () => Msg("toggleSkins") });
+        l.Add(new() { Label = "Win Condition", Desc = PsychOnline.WinConditionDesc[wc] + " (Click to Change)", Value = PsychOnline.WinConditions[wc], Allowed = perms, Act = () => Msg("nextWinCondition"), Lr = d => Msg("nextWinCondition") });
+        l.Add(new() { Header = true, Label = "MENUS" });
+        l.Add(new() { Label = "Game Modifiers", Desc = "Set your Gameplay Modifiers here!", Value = "Playback " + PsychOnline.RoomSongSpeed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "x", Act = OpenModifiers });
+        if (_stagePick < 0) { string cur = st?.Str("stageName") ?? ""; _stagePick = Math.Max(0, System.Array.FindIndex(PsychOnline.Stages, s => s.pso == cur)); }
+        bool stageDiff = (PsychOnline.Stages[_stagePick].pso ?? "") != (st?.Str("stageName") ?? "");
+        string curStage = string.IsNullOrEmpty(st?.Str("stageName")) ? "(default)" : st.Str("stageName");
+        l.Add(new() { Label = "Select Stage", Desc = "Currently Selected: " + curStage + (stageDiff ? "  -  press A to select " + PsychOnline.Stages[_stagePick].title + "." : ""), Value = PsychOnline.Stages[_stagePick].title, Allowed = choose,
+            Lr = d => _stagePick = (_stagePick + d + PsychOnline.Stages.Length) % PsychOnline.Stages.Length, Act = () => PsychOnline.SetStage(PsychOnline.Stages[_stagePick].pso) });
+        l.Add(new() { Label = "Select Skin", Desc = "Select your Skin here!", Value = PsychOnline.SkinLabel(PsychOnline.OwnSkin), Act = () =>
+        {
+            if (PsychOnline.State?.Bool("disableSkins") ?? false) { SetStatus("Skins are disabled!"); Toast("Skins are disabled!", ProUI.Bad); return; }
+            PsychOnline.Send("status", "In the Skins Menu");
+            Game.Scenes.ChangeScene(new SkinsScene(() => BackToRoom(null), room: true));
+        } });
+        l.Add(new() { Label = "Game Options", Desc = "Open your Game Options here!", Act = () =>
+        {
+            PsychOnline.Send("status", "In the Game Options");
+            OptionsScene.OnOnlineRoom = true;
+            Game.Scenes.ChangeScene(new OptionsScene());
+        } });
         l.Add(new() { Header = true, Label = "PLAYERS" });
         var others = PsychOnline.AllPlayers().Where(p => p.sid != PsychOnline.SessionId).ToList();
         _kickPick = others.Count == 0 ? 0 : Math.Clamp(_kickPick, 0, others.Count - 1);
@@ -94,51 +110,83 @@ public partial class PsychOnlineScene
         return l;
     }
 
-    private void UpdateSettings()
+    // ------------------------------------------------------------------ Game Modifiers (GameplayChangersSubstate while connected)
+    private void OpenModifiers() { _overlay = Overlay.Modifiers; _modSel = 0; PsychOnline.Send("status", "In the Game Changers Menu"); }
+    private void CloseModifiers() { _overlay = Overlay.Settings; Audio.PlaySound("cancelMenu"); ClientPrefs.Save(); PsychOnline.Send("status", "In the Room Settings"); }
+
+    private List<SetRow> ModifierRows()
     {
-        var rows = SettingsRows();
+        var l = new List<SetRow>();
+        foreach (var o in PsychOnline.GameplayOptions)
+        {
+            var opt = o;
+            if (opt.Type == "bool")
+                l.Add(new() { Label = opt.Name, Desc = opt.Desc, On = PsychOnline.GameplayValue(opt) is bool b && b, Allowed = opt.Editable, Act = () => PsychOnline.SetGameplayOption(opt, !(PsychOnline.GameplayValue(opt) is bool v && v)) });
+            else
+                l.Add(new() { Label = opt.Name, Desc = opt.Desc, Value = PsychOnline.GameplayText(opt), Allowed = opt.Editable, Lr = d => PsychOnline.StepGameplayOption(opt, d) });
+        }
+        l.Add(new() { Label = "Back", Desc = "Back to the room settings.", Act = CloseModifiers });
+        return l;
+    }
+
+    private void UpdateModifiers()
+    {
+        if (Input.IsPressed(Keys.R) || Input.IsGamePadPressed(Buttons.Y))
+        {   // controls.RESET: every option back to its default
+            foreach (var o in PsychOnline.GameplayOptions) if (o.Editable) PsychOnline.SetGameplayOption(o, o.Default);
+            Audio.PlaySound("cancelMenu"); return;
+        }
+        UpdateSetList(ModifierRows(), ref _modSel, CloseModifiers);
+    }
+
+    private void UpdateSettings() => UpdateSetList(SettingsRows(), ref _setSel, CloseSettings);
+
+    private void UpdateSetList(List<SetRow> rows, ref int sel, Action back)
+    {
         int Next(int from, int dir) { int s = from; for (int k = 0; k < rows.Count; k++) { s = (s + dir + rows.Count) % rows.Count; if (!rows[s].Header) return s; } return from; }
-        if (_setSel < 0 || _setSel >= rows.Count || rows[_setSel].Header) _setSel = Next(Math.Clamp(_setSel, 0, rows.Count - 1), 1);
-        if (Input.UpPressed) { _setSel = Next(_setSel, -1); Audio.PlaySound("scrollMenu"); }
-        if (Input.DownPressed) { _setSel = Next(_setSel, 1); Audio.PlaySound("scrollMenu"); }
-        if (Input.BackPressed || Input.IsPressed(Keys.LeftShift)) { CloseSettings(); return; }
-        var r = rows[_setSel];
+        if (sel < 0 || sel >= rows.Count || rows[sel].Header) sel = Next(Math.Clamp(sel, 0, rows.Count - 1), 1);
+        if (Input.UpPressed) { sel = Next(sel, -1); Audio.PlaySound("scrollMenu"); }
+        if (Input.DownPressed) { sel = Next(sel, 1); Audio.PlaySound("scrollMenu"); }
+        if (Input.BackPressed || Input.IsPressed(Keys.LeftShift)) { back(); return; }
+        var r = rows[sel];
         int lr = Input.LeftPressed ? -1 : Input.RightPressed ? 1 : 0;
         if (lr != 0 && r.Lr != null)
         {
-            if (!r.Allowed) { SetStatus("You don't have a permission to do that."); Audio.PlaySound("cancelMenu"); return; }
+            if (!r.Allowed) { SetStatus(r.Desc != null && _overlay == Overlay.Modifiers ? r.Desc : "You don't have a permission to do that."); Audio.PlaySound("cancelMenu"); return; }
             r.Lr(lr); Audio.PlaySound("scrollMenu"); return;
         }
         if (!Input.ConfirmPressed) return;
         if (!r.Allowed || r.Act == null) { SetStatus(r.Act == null ? "Use Left / Right to change this." : "You don't have a permission to do that."); Audio.PlaySound("cancelMenu"); return; }
-        Audio.PlaySound("confirmMenu");
+        Audio.PlaySound(_overlay == Overlay.Modifiers ? "scrollMenu" : "confirmMenu");
         r.Act();
     }
 
-    private void CloseSettings() { _overlay = Overlay.None; _stagePick = -1; _speedPick = -1; Audio.PlaySound("cancelMenu"); PsychOnline.Send("status", "In the Lobby"); }
+    private void CloseSettings() { _overlay = Overlay.None; _stagePick = -1; Audio.PlaySound("cancelMenu"); PsychOnline.Send("status", "In the Lobby"); }
 
-    private void ProDrawSettings()
+    private void ProDrawSettings() => ProDrawSetList(SettingsRows(), _setSel, "ROOM SETTINGS", !PsychOnline.HasPerms ? "HOST ONLY OPTIONS LOCKED" : null);
+    private void ProDrawModifiers() => ProDrawSetList(ModifierRows(), _modSel, "GAME MODIFIERS", PsychOnline.HasPerms ? "PLAYBACK RATE = WHOLE ROOM" : "PLAYBACK RATE: HOST ONLY");
+
+    private void ProDrawSetList(List<SetRow> rows, int selIdx, string title, string stamp)
     {
         ProUI.Dim(0.7f);
-        var rows = SettingsRows();
         const float w = 760f, rowH = 32f;
         float y = 92f, h = FunkUI.H - ProUI.BarH - 16f - y;
         float x = FunkUI.W / 2f - w / 2f;
         int vis = (int)((h - 64f - 84f) / rowH);
-        int first = Math.Clamp(_setSel - vis / 2, 0, Math.Max(0, rows.Count - vis));
+        int first = Math.Clamp(selIdx - vis / 2, 0, Math.Max(0, rows.Count - vis));
         ProUI.PanelBox(x, y, w, h, 0.98f);
-        FunkTheme.Tab("ROOM SETTINGS", x + 12f, y + 12f, FunkTheme.Yellow, _time, 36f);
-        if (!PsychOnline.HasPerms) FunkTheme.Stamp("HOST ONLY OPTIONS LOCKED", x + w - 20f, y + 18f, FunkTheme.Orange, 1f);
+        FunkTheme.Tab(title, x + 12f, y + 12f, FunkTheme.Yellow, _time, 36f);
+        if (stamp != null) FunkTheme.Stamp(stamp, x + w - 20f, y + 18f, FunkTheme.Orange, 1f);
         float ry = y + 64f;
         for (int i = first; i < Math.Min(rows.Count, first + vis); i++)
         {
             var r = rows[i];
             if (r.Header) { float hw = FunkTheme.Stamp(r.Label, x + 24f, ry + 6f, FunkTheme.Cyan); FunkTheme.Band(x + 24f + hw + 4f, ry + 15f, w - 72f - hw, 4f, 3f, FunkTheme.A(FunkTheme.Cyan, 0.5f)); ry += rowH; continue; }
-            bool sel = i == _setSel;
+            bool sel = i == selIdx;
             if (sel) FunkTheme.Panel(x + 16f, ry, w - 36f, rowH - 2f, FunkTheme.Yellow, 1f, 8f, 3f, 4f);
             var tc = !r.Allowed ? ProUI.Fg3 : sel ? FunkTheme.Ink : ProUI.Fg;
             ProUI.Text(r.Label, x + 32f, ry + 9f, 16f, tc);
-            if (!r.Allowed && r.Label != "Kick Player") ProUI.Text("locked", x + 300f, ry + 10f, 13f, ProUI.Fg3);
+            if (!r.Allowed && r.Label != "Kick Player") ProUI.Text("locked", x + 32f + ProUI.Measure(r.Label, 16f) + 14f, ry + 10f, 13f, ProUI.Fg3);
             if (r.On.HasValue) ProUI.Switch(x + w - 32f - 64f, ry + 3f, r.On.Value, r.Allowed);
             else if (r.Value != null)
             {
@@ -159,7 +207,7 @@ public partial class PsychOnlineScene
         }
         float dy = y + h - 76f;
         ProUI.Rect(x + 24f, dy, w - 48f, 1f, ProUI.Divider);
-        if (_setSel >= 0 && _setSel < rows.Count) FunkUI.Paragraph(rows[_setSel].Desc ?? "", x + 24f, dy + 14f, w - 48f, 15f, ProUI.Fg2, 0f, 1.3f);
+        if (selIdx >= 0 && selIdx < rows.Count) FunkUI.Paragraph(rows[selIdx].Desc ?? "", x + 24f, dy + 14f, w - 48f, 15f, ProUI.Fg2, 0f, 1.3f);
     }
 
     // ------------------------------------------------------------------ emote pad
@@ -242,7 +290,9 @@ public partial class PsychOnlineScene
     }
 
     // ------------------------------------------------------------------ dev: scripted room actions + state log
-    private float _devMsgT; private int _devMsgDone; private string _devStateLog;
+    private static float _devMsgT; private static int _devMsgDone; private string _devStateLog;   // static: the script survives Select Skin / Game Options round trips
+    /// <summary>dev: the FNF_PSO_DEVMSG script is done (the FNF_PSO_SONG auto pick waits for it).</summary>
+    private bool DevMsgFinished { get { var sp = Environment.GetEnvironmentVariable("FNF_PSO_DEVMSG"); return string.IsNullOrEmpty(sp) || _devMsgDone >= sp.Split(';').Length; } }
     /// <summary>FNF_PSO_DEVMSG="sec:action;..." (seconds after a 2nd player is in the room). action = a bare room message
     /// (teamMode, royalMode, toggleNetworkOnly, nextWinCondition, ...), songspeed=1.2, stage=limo, or a chat line / "/command".
     /// Every change of the room settings is logged as [PSO] room: ... (verification against the real client).</summary>
@@ -252,12 +302,12 @@ public partial class PsychOnlineScene
         if (st != null)
         {
             var gs = st.Map("gameplaySettings");
-            string cur = $"private={st.Bool("isPrivate")} networkOnly={st.Bool("networkOnly")} anarchy={st.Bool("anarchyMode")} team={st.Bool("teamMode")} royal={st.Bool("royalMode")}/{st.Bool("royalModeDadSide")} hideGF={st.Bool("hideGF")} win={st.Num("winCondition")} stage='{st.Str("stageName")}' settings={(gs == null ? "" : string.Join(",", gs.Items.Select(kv => kv.Key + "=" + kv.Value)))} host={PsychOnline.NameOf(st.Str("host"))} players={string.Join(",", PsychOnline.AllPlayers().Select(p => p.p.Str("name") + (p.p.Bool("bfSide") ? "(bf)" : "(dad)")))}";
+            string cur = $"private={st.Bool("isPrivate")} networkOnly={st.Bool("networkOnly")} anarchy={st.Bool("anarchyMode")} choose={st.Bool("allPlayersChoose")} skinsOff={st.Bool("disableSkins")} team={st.Bool("teamMode")} royal={st.Bool("royalMode")}/{st.Bool("royalModeDadSide")} hideGF={st.Bool("hideGF")} win={st.Num("winCondition")} stage='{st.Str("stageName")}' settings={(gs == null ? "" : string.Join(",", gs.Items.Select(kv => kv.Key + "=" + kv.Value)))} host={PsychOnline.NameOf(st.Str("host"))} players={string.Join(",", PsychOnline.AllPlayers().Select(p => p.p.Str("name") + (p.p.Bool("bfSide") ? "(bf)" : "(dad)")))}";
             if (cur != _devStateLog) { _devStateLog = cur; Console.WriteLine("[PSO] room: " + cur); }
         }
         string spec = Environment.GetEnvironmentVariable("FNF_PSO_DEVMSG");
         if (string.IsNullOrEmpty(spec)) return;
-        if (PsychOnline.AllPlayers().Count() >= 2) _devMsgT += dt;
+        if (PsychOnline.AllPlayers().Count() >= (Environment.GetEnvironmentVariable("FNF_PSO_DEVMSG_SOLO") == "1" ? 1 : 2)) _devMsgT += dt;
         var items = spec.Split(';');
         while (_devMsgDone < items.Length)
         {
@@ -270,6 +320,26 @@ public partial class PsychOnlineScene
             else if (a.StartsWith("stage=")) PsychOnline.SetStage(a.Substring(6));
             else if (a.StartsWith("/") || a.Contains(" ")) PsychOnline.SendChat(a);
             else if (a == "settings") { _overlay = Overlay.Settings; _setSel = 0; }
+            else if (a == "modifiers") OpenModifiers();
+            else if (a.StartsWith("dl:")) PsychOnline.StartModDownload(a.Substring(3));   // dev: background room-mod download of any URL
+            else if (a.StartsWith("row:"))
+            {   // row:<Label> selects that settings row, row:<Label>! also activates it (Enter)
+                string lab = a.Substring(4).TrimEnd('!').Replace('_', ' '); var rows = SettingsRows(); int i = rows.FindIndex(r => !r.Header && r.Label == lab);
+                if (i >= 0) { _overlay = Overlay.Settings; _setSel = i; if (a.EndsWith("!")) rows[i].Act?.Invoke(); }
+                Console.WriteLine($"[PSO] dev row {lab} -> {i}");
+            }
+            else if (a.StartsWith("sel:")) { int n = int.Parse(a.Substring(4)); if (_overlay == Overlay.Modifiers) _modSel = n; else _setSel = n; }
+            else if (a.StartsWith("mod:"))
+            {   // mod:<key>=<value> / mod:<key>+ / mod:<key>- through the Game Modifiers option code
+                string spec2 = a.Substring(4); var opt = PsychOnline.GameplayOptions.FirstOrDefault(o => spec2.StartsWith(o.Key + "=") || spec2 == o.Key + "+" || spec2 == o.Key + "-");
+                if (opt != null)
+                {
+                    if (spec2.EndsWith("+") || spec2.EndsWith("-")) { if (opt.Type == "bool") PsychOnline.SetGameplayOption(opt, !(PsychOnline.GameplayValue(opt) is bool bv && bv)); else PsychOnline.StepGameplayOption(opt, spec2.EndsWith("+") ? 1 : -1); }
+                    else { string val = spec2.Substring(opt.Key.Length + 1); PsychOnline.SetGameplayOption(opt, opt.Type == "bool" ? val == "true" : opt.Type == "float" ? double.Parse(val, System.Globalization.CultureInfo.InvariantCulture) : val); }
+                }
+            }
+            else if (a == "chat") { _page = Page.Chat; _sel = 0; }
+            else if (a == "type") OpenText(4, "", Page.Chat);
             else if (a == "close") _overlay = Overlay.None;
             else PsychOnline.Send(a);
         }
@@ -519,19 +589,16 @@ public partial class PsychOnlineScene
         float x = FunkUI.W / 2f - w / 2f, y = 170f;
         ProUI.PanelBox(x, y, w, h, 0.97f);
         ProUI.Caption(q, x + 28f, y + 24f, ProUI.Accent);
-        ProUI.Rect(x + 28f, y + 52f, w - 56f - 70f, 56f, ProUI.Bg);
-        ProUI.Outline(x + 28f, y + 52f, w - 56f - 70f, 56f, ProUI.A(ProUI.Accent, 0.7f));
+        ProUI.Rect(x + 28f, y + 52f, w - 56f, 56f, ProUI.Bg);
+        ProUI.Outline(x + 28f, y + 52f, w - 56f, 56f, ProUI.A(ProUI.Accent, 0.7f));
         string buf = _textBuf ?? "";
-        float maxW = w - 56f - 70f - 32f;
+        float maxW = w - 56f - 32f;
         string shown = buf;
         while (shown.Length > 0 && ProUI.Measure(shown, 26f) > maxW) shown = shown.Substring(1);
         float tw = ProUI.Text(shown, x + 44f, y + 66f, 26f, ProUI.Fg);
         if (((int)(_time * 2f)) % 2 == 0) ProUI.Rect(x + 46f + tw, y + 64f, 2f, 32f, ProUI.Accent);
-        float cx = x + w - 28f - 56f;
-        ProUI.Rect(cx, y + 52f, 56f, 56f, ProUI.PanelHi);
-        ProUI.Text(TextChars[_textCharIdx].ToString(), cx + 28f, y + 66f, 26f, ProUI.Accent, 0.5f);
         FunkUI.Paragraph(hint, x + 28f, y + 128f, w - 56f, 15f, ProUI.Fg2, 0f, 1.35f);
-        FunkUI.Paragraph("Keyboard: just type.  Controller: Up / Down picks a character (box on the right), Right adds it, X deletes, A confirms.", x + 28f, y + h - 54f, w - 56f, 14f, ProUI.Fg3, 0f, 1.3f);
+        FunkUI.Paragraph(SystemKeyboard.Enabled ? "Type on the console keyboard, then confirm it." : "Just type - Enter confirms, Esc cancels.", x + 28f, y + h - 54f, w - 56f, 14f, ProUI.Fg3, 0f, 1.3f);
     }
 
     private void ProDrawConnecting()

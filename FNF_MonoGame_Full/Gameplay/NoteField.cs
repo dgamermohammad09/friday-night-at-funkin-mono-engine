@@ -199,6 +199,9 @@ public class NoteField
     /// <summary>Psych spawn window (spawnTime * playbackRate / min(songSpeed,1)); null = port default.</summary>
     public System.Func<double> SpawnAheadOverride;
 
+    /// <summary>Spawn notes for a render position before Update runs (V-Slice countdown: negative song time).</summary>
+    public void SpawnAhead(double currentTime) => SpawnUpcomingNotes(currentTime);
+
     private void SpawnUpcomingNotes(double currentTime)
     {
         // Add notes that are coming up

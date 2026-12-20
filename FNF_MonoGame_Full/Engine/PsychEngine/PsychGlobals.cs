@@ -54,3 +54,9 @@ public static class PsychGlobals
         CurrentBPM = 100f;
     }
 }
+
+/// <summary>HScript `import states.MainMenuState;` (mods read MainMenuState.psychEngineVersion).</summary>
+public static class HxMainMenuState
+{
+    public static string psychEngineVersion = PsychGlobals.PsychEngineVersion;
+}

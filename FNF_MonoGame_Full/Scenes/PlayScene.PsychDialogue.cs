@@ -19,6 +19,10 @@ public partial class PlayScene
 {
     private bool _psychHold;               // onStartCountdown returned Function_Stop: no countdown yet (inCutscene)
     private bool _psychStartedCountdown;   // PlayState.startedCountdown
+    private bool _psyEndHeld;              // onEndSong returned Function_Stop (end video / cutscene running)
+    /// <summary>Psych strum groups are empty until startCountdown -> generateStaticArrows (an onStartCountdown Function_Stop
+    /// cutscene keeps them empty): get/setPropertyFromGroup on them returns nil / does nothing before that.</summary>
+    internal bool PsychStrumsPending => PsychNotes && !_psychStartedCountdown;
     private DialogueBoxPsych _psychDialogue;
     private int _psychDialogueCount;
     private float _psychDlgClock = -1f;    // dev clock: seconds since the dialogue box was created
@@ -34,7 +38,7 @@ public partial class PlayScene
     {
         if (!PsychNotes)
         {
-            CallOnLuas("onStartCountdown"); SetOnLuas("startedCountdown", true); CallOnLuas("onCountdownStarted");
+            CallOnLuas("onStartCountdown"); _psychStartedCountdownV = true; SetOnLuas("startedCountdown", true); CallOnLuas("onCountdownStarted");
             return true;
         }
         if (_psychStartedCountdown) { CallOnScripts("onStartCountdown"); return false; }

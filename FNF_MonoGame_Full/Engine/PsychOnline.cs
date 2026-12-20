@@ -109,7 +109,7 @@ public static partial class PsychOnline
             ["protocol"] = Protocol,
             ["points"] = FunkinPoints,   // FunkinPoints.funkinPoints
             ["arrowRGB"] = new JArray(rgb, pix),
-            ["gameplaySettings"] = new JObject(),
+            ["gameplaySettings"] = GameplaySettingsJson(),   // ClientPrefs.data.gameplaySettings
         };
     }
 

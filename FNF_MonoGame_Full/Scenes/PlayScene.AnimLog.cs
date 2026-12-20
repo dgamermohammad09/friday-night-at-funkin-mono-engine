@@ -9,6 +9,7 @@ public partial class PlayScene
     private static readonly float _animLogMax = float.TryParse(Environment.GetEnvironmentVariable("FNF_ANIMLOG"),
         System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : -1f;
     private string _animLogLast = "";
+    private double _animLogCamMs = -1e9;
 
     private void AnimLogTick()
     {
@@ -22,6 +23,7 @@ public partial class PlayScene
         }
         else ms = _conductor.SongPosition * 1000.0;
         if (ms > _animLogMax) return;
+        if (ms - _animLogCamMs >= 250.0) { _animLogCamMs = ms; Console.WriteLine($"CAM t={ms:F0} center={_camWorldX:F2},{_camWorldY:F2} zoom={DevCamZoomNow}"); }
         string a = $"bf={_boyfriend?.CurrentAnimation}:{_boyfriend?.SpriteFrameIndex} dad={_opponent?.CurrentAnimation}:{_opponent?.SpriteFrameIndex} gf={_girlfriend?.CurrentAnimation}:{_girlfriend?.SpriteFrameIndex}";
         if (a == _animLogLast) return;
         _animLogLast = a;

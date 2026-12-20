@@ -33,8 +33,7 @@ public partial class PsychOnlineScene : Scene
     private static int _serverIdx;
     private static readonly List<string> _servers = new List<string>(PsychOnline.OfficialServers) { "ws://127.0.0.1:2567" };
     private int _codePos;
-    private string _textBuf = ""; private int _textField; private int _textCharIdx;   // 0 = server, 1 = name, 2 = e-mail, 3 = login code, 4 = chat
-    private const string TextChars = "abcdefghijklmnopqrstuvwxyz0123456789.:/-_ @!?,'+";
+    private string _textBuf = ""; private int _textField;   // 0 = server, 1 = name, 2 = e-mail, 3 = login code, 4 = chat
     private static string _email = "";
     private Task<string> _loginTask; private bool _loginIsCode;
     private Page _textReturn = Page.Main;
@@ -82,9 +81,9 @@ public partial class PsychOnlineScene : Scene
             }
             case Page.Chat:
             {
-                var l = new List<(string, string)>();
+                var l = new List<(string, string)> { ("TYPE A MESSAGE", null) };
                 foreach (var m in PsychOnline.ChatPresets) l.Add((m.ToUpperInvariant(), null));
-                l.Add(("TYPE A MESSAGE", null)); l.Add(("BACK", null));
+                l.Add(("BACK", null));
                 return l;
             }
             case Page.Rooms:
@@ -145,6 +144,7 @@ public partial class PsychOnlineScene : Scene
         if (_starting) return;   // scene switch pending
         PsychOnline.Poll();
         DevAuto();
+        if (_page != Page.Connecting) UpdateBackgroundMods();   // background mod installs finished (any room page)
 
         if (_page == Page.Connecting)
         {
@@ -327,7 +327,7 @@ public partial class PsychOnlineScene : Scene
             case Page.Chat:
                 if (label == "BACK") { Back(); return; }
                 if (label == "TYPE A MESSAGE") { OpenText(4, "", Page.Chat); return; }
-                PsychOnline.SendChat(PsychOnline.ChatPresets[Math.Clamp(i, 0, PsychOnline.ChatPresets.Length - 1)]);
+                PsychOnline.SendChat(PsychOnline.ChatPresets[Math.Clamp(i - 1, 0, PsychOnline.ChatPresets.Length - 1)]);   // row 0 = TYPE A MESSAGE
                 _page = Page.Room; _sel = 0;
                 break;
             case Page.Account:
@@ -344,7 +344,7 @@ public partial class PsychOnlineScene : Scene
         }
     }
 
-    private void OpenText(int field, string buf, Page ret) { _textField = field; _textBuf = buf ?? ""; _textCharIdx = 0; _textReturn = ret; _page = Page.Text; }
+    private void OpenText(int field, string buf, Page ret) { _textField = field; _textBuf = buf ?? ""; _textReturn = ret; _page = Page.Text; }
 
     private void ToggleReady()
     {
@@ -396,13 +396,14 @@ public partial class PsychOnlineScene : Scene
         if (!PsychOnline.Connected || _page != Page.Room) return;
         string ds = Environment.GetEnvironmentVariable("FNF_PSO_SONG");
         int.TryParse(Environment.GetEnvironmentVariable("FNF_PSO_MINPLAYERS"), out int devMinPlayers);   // dev: wait for N players before the auto song pick
-        if (!_autoSongSent && !string.IsNullOrEmpty(ds) && PsychOnline.HasPerms && PsychOnline.AllPlayers().Count() >= Math.Max(2, devMinPlayers) && _time > 2f)
+        if (!_autoSongSent && !string.IsNullOrEmpty(ds) && PsychOnline.HasPerms && PsychOnline.AllPlayers().Count() >= (devMinPlayers > 0 ? devMinPlayers : 2) && _time > 2f && DevMsgFinished)
         {
             _autoSongSent = true;
             var parts = ds.Split(':');
             var e = PsychOnline.Songs().FirstOrDefault(x => x.Folder == parts[0] && (parts.Length < 3 || x.ModDir == parts[2]));
-            if (e != null) PsychOnline.PickSong(e, Math.Max(0, e.Diffs.IndexOf(parts.Length > 1 ? parts[1] : "Normal")));
-            else SetStatus("dev song not found: " + ds);
+            bool picked = e != null && PsychOnline.PickSong(e, Math.Max(0, e.Diffs.IndexOf(parts.Length > 1 ? parts[1] : "Normal")));
+            Console.WriteLine($"[PSO] dev song {ds}: " + (e == null ? "not found" : picked ? "picked" : "chart hash missing"));
+            if (e == null) SetStatus("dev song not found: " + ds);
         }
         var me = PsychOnline.Self;
         string chat = Environment.GetEnvironmentVariable("FNF_PSO_CHAT");   // dev: send one chat line once the other player is in
@@ -436,18 +437,12 @@ public partial class PsychOnlineScene : Scene
         var skb = SystemKeyboard.Poll(this, _textField switch { 0 => "Server address", 1 => "Nickname (3 to 14 characters)", 2 => "E-mail", 3 => "Login code", _ => "Chat message" }, ref _textBuf, _textField == 1 ? 14 : 200);
         if (skb == SystemKeyboard.State.Busy) return;
         bool skbOk = skb == SystemKeyboard.State.Done, skbCancel = skb == SystemKeyboard.State.Cancelled;
-        bool up = Input.IsPressed(Keys.Up) || Input.IsGamePadPressed(Buttons.DPadUp), down = Input.IsPressed(Keys.Down) || Input.IsGamePadPressed(Buttons.DPadDown);
-        if (up || down)
-        {
-            _textCharIdx = (_textCharIdx + (up ? 1 : TextChars.Length - 1)) % TextChars.Length;
-            if (_textBuf.Length == 0) _textBuf = "a";
-            _textBuf = _textBuf.Substring(0, _textBuf.Length - 1) + TextChars[_textCharIdx];
-        }
-        if (Input.IsGamePadPressed(Buttons.DPadRight) || Input.IsPressed(Keys.Right)) _textBuf += TextChars[_textCharIdx];
-        if (Input.IsGamePadPressed(Buttons.DPadLeft) || Input.IsGamePadPressed(Buttons.X) || Input.IsPressed(Keys.Back) || Input.IsPressed(Keys.Left))
+        // No in-game letter picker: the console's own keyboard (above) or plain typing on a keyboard.
+        if (Input.IsGamePadPressed(Buttons.X) || Input.IsPressed(Keys.Back))
             if (_textBuf.Length > 0) _textBuf = _textBuf.Substring(0, _textBuf.Length - 1);
         var k = Input.GetAnyKeyPressed();
-        if (k.HasValue)
+        int maxLen = _textField == 1 ? 14 : _textField == 4 ? 300 : 200;
+        if (k.HasValue && _textBuf.Length < maxLen)
         {
             var key = k.Value; bool shift = Input.IsHeld(Keys.LeftShift) || Input.IsHeld(Keys.RightShift);
             if (shift && key == Keys.D2) _textBuf += '@';
@@ -456,13 +451,16 @@ public partial class PsychOnlineScene : Scene
             else if (key == Keys.OemComma) _textBuf += ',';
             else if (key == Keys.OemPlus && shift) _textBuf += '+';
             else if (key == Keys.OemQuotes) _textBuf += '\'';
+            else if (shift && key == Keys.D9) _textBuf += '(';
+            else if (shift && key == Keys.D0) _textBuf += ')';
             else if (key >= Keys.D0 && key <= Keys.D9) _textBuf += (char)('0' + (key - Keys.D0));
             else if (key >= Keys.NumPad0 && key <= Keys.NumPad9) _textBuf += (char)('0' + (key - Keys.NumPad0));
             else if (key == Keys.OemPeriod || key == Keys.Decimal) _textBuf += '.';
             else if (key >= Keys.A && key <= Keys.Z) _textBuf += (char)((shift ? 'A' : 'a') + (key - Keys.A));
             else if (key == Keys.OemMinus) _textBuf += shift ? '_' : '-';
             else if (key == Keys.OemQuestion) _textBuf += '/';
-            else if (key == Keys.OemSemicolon) _textBuf += ':';
+            else if (shift && key == Keys.OemSemicolon) _textBuf += ':';
+            else if (key == Keys.OemSemicolon) _textBuf += ';';
             else if (key == Keys.Space) _textBuf += ' ';
         }
         if (skbOk || Input.IsPressed(Keys.Enter) || Input.IsGamePadPressed(Buttons.A) || Input.IsGamePadPressed(Buttons.Start))
@@ -498,8 +496,7 @@ public partial class PsychOnlineScene : Scene
                 l.Add(ButtonPrompts.UpDown("LETTER")); l.Add(ButtonPrompts.LeftRight("MOVE")); l.Add(ButtonPrompts.Confirm("JOIN")); l.Add(ButtonPrompts.Back("CANCEL"));
                 return l;
             case Page.Text:
-                l.Add(ButtonPrompts.UpDown("CHAR")); l.Add(new ButtonPrompts.Prompt(Buttons.DPadRight, "TYPE", "ADD"));
-                l.Add(new ButtonPrompts.Prompt(Buttons.X, "BACKSPACE", "DELETE")); l.Add(ButtonPrompts.Confirm("OK")); l.Add(ButtonPrompts.Back("CANCEL"));
+                l.Add(new ButtonPrompts.Prompt(Buttons.X, "BACKSPACE", "DELETE")); l.Add(ButtonPrompts.Confirm(_textField == 4 ? "SEND" : "OK")); l.Add(ButtonPrompts.Back("CANCEL"));
                 return l;
             case Page.Connecting: l.Add(ButtonPrompts.Back("CANCEL")); return l;
         }

@@ -36,7 +36,8 @@ public class SkinsScene : Scene
     private Character _ch; private string _chKey; private float _chDelay; private bool _chPsych, _chDual;
     private Vector4? _chBox;                 // drawn idle box (x, y, w, h) measured on the first (invisible) draw
     private bool _previewBf = true;
-    private bool _previewPs;   // notes page: preview the PlayStation version of a controller style (Left/Right)
+    // notes page: PlayStation rows preview the PS art, Xbox rows the Xbox art (each version is its own row)
+    private bool _previewPs => ControllerNoteSkin.IsPsName(_styles[_noteSel]);
     private int _lastBeat = -1;
     private float _chEmote;
 
@@ -48,7 +49,8 @@ public class SkinsScene : Scene
     private const float ListX = 40f, ListW = 470f, RowH = 54f, ListTop = 112f;
     private const float PrevX = 540f, PrevY = 100f, PrevW = 700f, PrevH = 512f;
 
-    public SkinsScene(Func<Scene> back = null) { _back = back ?? (() => new OptionsScene()); }
+    private readonly bool _room;   // opened from Psych Online room settings: keep the room polled
+    public SkinsScene(Func<Scene> back = null, bool room = false) { _back = back ?? (() => new OptionsScene()); _room = room; }
 
     public override void Load()
     {
@@ -60,7 +62,6 @@ public class SkinsScene : Scene
         var own = ClientPrefs.Data.CurrentSkin;
         _sel = Math.Max(0, _skins.FindIndex(s => Same(s, own)));
         _noteSel = Math.Max(0, _styles.IndexOf(NoteStyles.Current));
-        _previewPs = ControllerIcons.UsePlayStation;
         if (int.TryParse(Environment.GetEnvironmentVariable("FNF_SKINS_TAB"), out var tab)) _tab = Math.Clamp(tab, 0, 1);   // dev
         if (!Audio.MusicPlaying) Audio.PlayMusic("music/freakyMenu", true);
         Console.WriteLine($"[SKINS] {_skins.Count - 1} character skins, note styles: {string.Join(", ", _styles)}");
@@ -92,6 +93,7 @@ public class SkinsScene : Scene
         if (_toastT > 0) _toastT -= dt;
         if (_chEmote > 0) { _chEmote -= dt; if (_chEmote <= 0) _ch?.PlayAnimation("idle", true); }
         UpdatePreviewChar(dt);
+        if (_room) PsychOnline.KeepAlive();
         if (_leaving) return;
 
         if (Input.BackPressed) { _leaving = true; Audio.PlaySound("cancelMenu"); Game.Scenes.ChangeScene(_back()); return; }
@@ -110,8 +112,6 @@ public class SkinsScene : Scene
         if (sel != Sel) { Sel = sel; _selT = 0f; Audio.PlaySound("scrollMenu", 0.5f); return; }
 
         if (_tab == 0 && (Input.LeftPressed || Input.RightPressed)) { _previewBf = !_previewBf; _chKey = null; Audio.PlaySound("scrollMenu", 0.5f); }
-        // notes page, controller styles: Left/Right previews the Xbox or the PlayStation version
-        if (_tab == 1 && NoteStyles.IsButtons(_styles[_noteSel]) && (Input.LeftPressed || Input.RightPressed)) { _previewPs = !_previewPs; Audio.PlaySound("scrollMenu", 0.5f); }
         if (Input.ConfirmPressed || (Input.MouseLeftPressed && hover == Sel)) Equip();
     }
 
@@ -211,7 +211,6 @@ public class SkinsScene : Scene
         if (_toastT > 0) FunkTheme.Toast(_toast, FunkUI.H - FunkTheme.BottomH - 58f, Math.Min(1f, _toastT * 3f), FunkTheme.Green);
         var prompts = new List<ButtonPrompts.Prompt> { ButtonPrompts.UpDown("SELECT"), ButtonPrompts.Confirm("EQUIP") };
         if (_tab == 0) prompts.Add(ButtonPrompts.LeftRight(_previewBf ? "OPPONENT VIEW" : "PLAYER VIEW"));
-        else if (NoteStyles.IsButtons(_styles[_noteSel])) prompts.Add(ButtonPrompts.LeftRight(_previewPs ? "XBOX VERSION" : "PLAYSTATION VERSION"));
         prompts.Add(new ButtonPrompts.Prompt(Buttons.RightShoulder, "Q/E", _tab == 0 ? "NOTES" : "CHARACTER"));
         prompts.Add(ButtonPrompts.Back("BACK"));
         FunkTheme.BottomBar(Input, prompts);
@@ -242,7 +241,7 @@ public class SkinsScene : Scene
 
     private string RowSub(int i)
     {
-        if (_tab == 1) return _styles[i] == NoteStyles.Arrows ? "The game's own arrows" : NoteStyles.IsButtons(_styles[i]) ? (ControllerIcons.UsePlayStation ? "PlayStation buttons" : "Xbox buttons") + (NoteStyles.ButtonStyle(_styles[i]) == ControllerNoteSkin.DefaultStyle ? " (default)" : "") : "Psych Engine note skin";
+        if (_tab == 1) return _styles[i] == NoteStyles.Arrows ? "The game's own arrows" : NoteStyles.IsButtons(_styles[i]) ? (ControllerNoteSkin.IsPsName(_styles[i]) ? "PlayStation buttons" : "Xbox buttons") + (NoteStyles.ButtonStyle(_styles[i]) == ControllerNoteSkin.DefaultStyle ? " (default)" : "") : "Psych Engine note skin";
         var s = _skins[i];
         return s == null ? "Default" : string.IsNullOrEmpty(s[3]) ? "Base game" : "Mod: " + (PsychOnline.PackName(s[3]) ?? s[3]);
     }
@@ -498,7 +497,7 @@ public class SkinsScene : Scene
                 }
             }
         }
-        FunkTheme.TxtFit(v == NoteStyles.Arrows ? "The original look (pixel songs keep their pixel arrows)." : NoteStyles.IsButtons(v) ? (_previewPs ? "PLAYSTATION" : "XBOX") + " version - icons follow your controller (Options > Button Icons)." : "Your Note Colors tint this skin. Pixel songs keep their pixel arrows.",
+        FunkTheme.TxtFit(v == NoteStyles.Arrows ? "The original look (pixel songs keep their pixel arrows)." : NoteStyles.IsButtons(v) ? (_previewPs ? "PLAYSTATION" : "XBOX") + " buttons, with any controller." : "Your Note Colors tint this skin. Pixel songs keep their pixel arrows.",
             PrevX + 24f, PrevY + PrevH - 36f, 16f, FunkTheme.Text2, PrevW - 48f);
     }
 }

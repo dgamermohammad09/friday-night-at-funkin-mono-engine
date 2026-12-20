@@ -60,6 +60,7 @@
     <Compile Include="..\Engine\JsonCompat.cs" Link="Engine\JsonCompat.cs" />
     <Compile Include="..\Engine\SfxPool.cs" Link="Engine\SfxPool.cs" />
     <Compile Include="..\Engine\SpriteSheetTextureCache.cs" Link="Engine\SpriteSheetTextureCache.cs" />
+    <Compile Include="..\Engine\TexturePrefetch.cs" Link="Engine\TexturePrefetch.cs" />
     <Compile Include="..\Engine\FpsCounter.cs" Link="Engine\FpsCounter.cs" />
     <Compile Include="..\Engine\HighscoreManager.cs" Link="Engine\HighscoreManager.cs" />
     <Compile Include="..\Engine\SceneManager.cs" Link="Engine\SceneManager.cs" />
@@ -75,6 +76,7 @@
     <Compile Include="..\Engine\PsychOnline.RoomMods.cs" Link="Engine\PsychOnline.RoomMods.cs" />
     <Compile Include="..\Engine\PsychOnline.Full.cs" Link="Engine\PsychOnline.Full.cs" />
     <Compile Include="..\Scenes\ProUI.cs" Link="Scenes\ProUI.cs" />
+    <Compile Include="..\Scenes\DownloadToasts.cs" Link="Scenes\DownloadToasts.cs" />
     <Compile Include="..\Scenes\FunkTheme.cs" Link="Scenes\FunkTheme.cs" />
     <Compile Include="..\Scenes\PsoResultsScene.cs" Link="Scenes\PsoResultsScene.cs" />
     <Compile Include="..\Scenes\PsychOnlineScene.Pro.cs" Link="Scenes\PsychOnlineScene.Pro.cs" />
@@ -84,6 +86,7 @@
     <Compile Include="..\Engine\Colyseus\SchemaDecoder.cs" Link="Engine\Colyseus\SchemaDecoder.cs" />
     <Compile Include="..\Engine\Colyseus\ColyseusRoom.cs" Link="Engine\Colyseus\ColyseusRoom.cs" />
     <Compile Include="..\Engine\SpriteSheet.cs" Link="Engine\SpriteSheet.cs" />
+    <Compile Include="..\Engine\AtlasFilterBake.cs" Link="Engine\AtlasFilterBake.cs" />
     <Compile Include="..\Engine\AlphabetFont.cs" Link="Engine\AlphabetFont.cs" />
     <Compile Include="..\Engine\EditorUI.cs" Link="Engine\EditorUI.cs" />
     <!-- AudioManager.cs excluded — uses NAudio (Win32 only), replaced by XboxAudioManager.cs -->
@@ -122,6 +125,7 @@
     <Compile Include="..\Scenes\AttractScene.cs" Link="Scenes\AttractScene.cs" />
     <Compile Include="..\Scenes\FreeplayScene.cs" Link="Scenes\FreeplayScene.cs" />
     <Compile Include="..\Scenes\FreeplayScene.PicoConfirm.cs" Link="Scenes\FreeplayScene.PicoConfirm.cs" />
+    <Compile Include="..\Scenes\FreeplayScene.DevChain.cs" Link="Scenes\FreeplayScene.DevChain.cs" />
     <Compile Include="..\Scenes\FreeplayScene.PicoCard.cs" Link="Scenes\FreeplayScene.PicoCard.cs" />
     <Compile Include="..\Scenes\FreeplayScene.BfCard.cs" Link="Scenes\FreeplayScene.BfCard.cs" />
     <Compile Include="..\Scenes\FreeplayScene.InstMenu.cs" Link="Scenes\FreeplayScene.InstMenu.cs" />
@@ -165,7 +169,6 @@
     <Compile Include="XboxAudioManager.cs" />
     <Compile Include="XboxGame.cs" />
     <Compile Include="ContentDownloader.cs" />
-    <Compile Include="StoreContentInstaller.cs" />
     <Compile Include="XboxDevHooks.cs" />
     <Compile Include="UwpLog.cs" />
     <Compile Include="XboxSystemKeyboard.cs" />
@@ -221,6 +224,13 @@
     <Compile Include="..\Engine\NoteStyles.cs" Link="Engine\NoteStyles.cs" />
     <Compile Include="..\Engine\ControllerNoteSkin.cs" Link="Engine\ControllerNoteSkin.cs" />
     <Compile Include="..\Engine\PreloaderScreen.cs" Link="Engine\PreloaderScreen.cs" />
+    <Compile Include="..\Engine\DevPhaseShots.cs" Link="Engine\DevPhaseShots.cs" />
+    <!-- GAME FILES first start (Microsoft Store build): same installer + screen as the engine-only PC build -->
+    <Compile Include="..\Engine\GameFiles.cs" Link="Engine\GameFiles.cs" />
+    <Compile Include="..\Scenes\GameFilesScene.cs" Link="Scenes\GameFilesScene.cs" />
+    <Compile Include="..\Scenes\GameFilesScene.Web.cs" Link="Scenes\GameFilesScene.Web.cs" />
+    <Compile Include="..\Scenes\GameFilesScene.Pack.cs" Link="Scenes\GameFilesScene.Pack.cs" />
+    <Compile Include="..\Scenes\GameFilesScene.Uwp.cs" Link="Scenes\GameFilesScene.Uwp.cs" />
     <Compile Include="..\Scenes\PlayScene.NoteStylePopups.cs" Link="Scenes\PlayScene.NoteStylePopups.cs" />
     <Compile Include="..\Scenes\PlayScene.PsychPopups.cs" Link="Scenes\PlayScene.PsychPopups.cs" />
     <Compile Include="..\Scenes\PlayScene.PlayerHold.cs" Link="Scenes\PlayScene.PlayerHold.cs" />
@@ -290,6 +300,8 @@
     <PackageReference Include="Microsoft.NETCore.Portable.Compatibility" Version="1.0.1" />
     <PackageReference Include="MoonSharp" Version="2.0.0" />
     <PackageReference Include="SharpCompress" Version="0.32.2" />
+    <PackageReference Include="StbImageSharp" Version="2.30.15" />
+    <PackageReference Include="StbImageWriteSharp" Version="1.16.7" />
     <PackageReference Include="System.Text.Json" Version="8.0.5" />
   </ItemGroup>
 

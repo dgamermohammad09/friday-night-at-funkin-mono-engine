@@ -1600,6 +1600,14 @@ public partial class Character
 
 
 
+    /// <summary>GameOverSubState.getMidPointOld(): (x + frameWidth*0.5*scale.x, y + frameHeight*0.5*scale.y) of the
+    /// CURRENT frame (resetCharacter's dance(true) is a no-op once isDead is set, so the death-moment animation stays).</summary>
+    public Vector2 GetCurrentFrameMidpointOld()
+    {
+        float fw = _sprite?.GetFrameWidth() ?? 0, fh = _sprite?.GetFrameHeight() ?? 0;
+        if (fw <= 0 || fh <= 0) return GetMidpoint();
+        return new Vector2(Position.X + fw * 0.5f * Math.Abs(Scale), Position.Y + fh * 0.5f * Math.Abs(Scale));
+    }
     public virtual Vector2 GetMidpoint()
 
 
@@ -1668,6 +1676,7 @@ public partial class Character
         // captured at placement (updateHitbox after dance(true)); they do NOT follow the current
         // animation. Using the live frame made the camera target drift while characters sang.
         // Psych Character (scale 1 / updateHitbox before any playAnim): width/height = frames[0] of the atlas.
+        if (_psychJsonChar && StageUsesPsychPositioning && _sprite?.UseTimelineAnchoring == true && _sprite.Sheet?.FirstFrame != null) return Position; // Psych atlas char: 0x0 hitbox (FlxAnimate draws it)
         var ff = StageUsesPsychPositioning ? _sprite?.Sheet?.FirstFrame : null;
         if (ff != null)
         {
@@ -6704,12 +6713,17 @@ public partial class Character
         var psychData = assets.LoadJson<PsychCharacterJson>($"characters/{charName}");
         // On a Psych Engine stage, characters the mod does not ship (bf, gf, bf-dead) come from
         // Psych's own assets/shared/characters (copied to Content/data/psych), not V-Slice data.
+        bool psychBase = false;
         if (psychData == null && PsychStageActive)
+        {
             psychData = assets.LoadJson<PsychCharacterJson>($"data/psych/characters/{charName}");
+            psychBase = psychData != null;
+        }
         if (psychData != null)
         {
             JsonData = psychData.ToCharacterJsonData(charName);
-            PsychCharacterOffset = psychData.Position;
+            PsychResolveImages(JsonData, assets, psychBase);
+            PsychCharacterOffset = psychData.Position; _psychJsonChar = true;
             Console.WriteLine($"[MODS] Loaded Psych Engine character: {charName} (image={psychData.Image ?? "none"}) pos=({psychData.Position?[0] ?? 0},{psychData.Position?[1] ?? 0})");
         }
 
@@ -6746,7 +6760,7 @@ public partial class Character
             if (psychDataFallback != null)
             {
                 JsonData = psychDataFallback.ToCharacterJsonData(Name);
-                PsychCharacterOffset = psychDataFallback.Position;
+                PsychCharacterOffset = psychDataFallback.Position; _psychJsonChar = true;
                 Console.WriteLine($"[MODS] Loaded Psych Engine character (fallback): {Name} (image={psychDataFallback.Image ?? "none"}) pos=({psychDataFallback.Position?[0] ?? 0},{psychDataFallback.Position?[1] ?? 0})");
             }
 
@@ -10950,7 +10964,7 @@ public partial class Character
 
 
 
-                    SpriteSheet.LazyCompositeKeep = LazyCompositeKeepSet(); try { extraSheet = SpriteSheet.Load(game, path, preRenderComposites: true); } finally { SpriteSheet.LazyCompositeKeep = null; }
+                    SpriteSheet.LazyCompositeKeep = LazyCompositeKeepSet(); try { extraSheet = SpriteSheet.Load(game, path, preRenderComposites: true, swfMode: AtlasSwfMode()); } finally { SpriteSheet.LazyCompositeKeep = null; }
 
 
 
@@ -16201,7 +16215,42 @@ public partial class Character
 
 
 
-    private static string ResolveCharacterAssetPath(string assetPath)
+    /// <summary>Psych 1.0 Character.loadCharacterFile: json.image may list several sparrow atlases ("a, b, c" ->
+    /// Paths.getMultiAtlas, frames of all of them in one collection). The first is the primary sheet; every animation
+    /// whose prefix is not in it gets the atlas that has it (merged like V-Slice multisparrow). Psych's own base-game
+    /// characters (data/psych/characters = assets/base_game of Psych 1.0.4 release builds) take their art from
+    /// Content/images/psych first (Psych's sparrows; V-Slice ships most of them as Animate atlases).</summary>
+    private static void PsychResolveImages(CharacterJsonData jd, AssetManager assets, bool psychBase)
+    {
+        if (jd == null || string.IsNullOrEmpty(jd.AssetPath)) return;
+        var parts = new List<string>();
+        foreach (var s in jd.AssetPath.Split(',')) { var t = s.Trim(); if (t.Length > 0) parts.Add(t); }
+        if (parts.Count == 0) return;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (!psychBase) continue;
+            string r = assets.ResolvePath("images/psych/" + parts[i] + ".png");
+            if (r != null && global::FNF_MonoGame.Engine.FsCI.FileExists(r)) parts[i] = "psych/" + parts[i];
+        }
+        jd.AssetPath = parts[0];
+        if (parts.Count < 2 || jd.Animations == null) return;
+        var xmls = new List<string>();
+        foreach (var p in parts)
+        {
+            string r = assets.ResolvePath("images/" + p + ".xml");
+            xmls.Add(r != null && global::FNF_MonoGame.Engine.FsCI.FileExists(r) ? global::FNF_MonoGame.Engine.FsCI.ReadAllText(r) : null);
+        }
+        foreach (var an in jd.Animations)
+        {
+            if (string.IsNullOrEmpty(an.Prefix)) continue;
+            string key = "name=\"" + an.Prefix;
+            if (xmls[0] != null && xmls[0].Contains(key)) continue;
+            for (int i = 1; i < parts.Count; i++)
+                if (xmls[i] != null && xmls[i].Contains(key)) { an.AssetPath = parts[i]; break; }
+        }
+    }
+
+    internal static string ResolveCharacterAssetPath(string assetPath)
 
 
 
@@ -20090,6 +20139,18 @@ public partial class Character
 
 
     {
+        // Psych Paths.getSparrowAtlas: the current mod's (and global mods') images win over the base game's - a Psych mod
+        // shipping its own characters/Nene.png + xml (WeekEnd 1 port) used to get the V-Slice Nene sheet (no 'Idle0'
+        // frames -> only the hair-blowing anim was drawn). Only on Psych mod stages, so base songs are untouched.
+        if (PsychStageActive && basePath.StartsWith("images/", StringComparison.OrdinalIgnoreCase))
+        {
+            string modXml = FNF_MonoGame.Engine.PsychEngine.PsychMods.ModFolders(basePath + ".xml");
+            if (modXml != null && global::FNF_MonoGame.Engine.FsCI.FileExists(modXml.Substring(0, modXml.Length - 4) + ".png"))
+            {
+                var ms = SpriteSheet.Load(game, modXml.Substring(0, modXml.Length - 4), preRenderComposites: false);
+                if (ms != null) return ms;
+            }
+        }
 
 
 
@@ -23304,7 +23365,7 @@ public partial class Character
 
 
 
-    private DateTime _dbgDrawT = DateTime.MinValue;
+    private DateTime _dbgDrawT = DateTime.MinValue; internal bool _psychJsonChar; // loaded from a Psych Engine character JSON
     public virtual void Draw(SpriteBatch spriteBatch, AssetManager assets, float cameraX = 0f, float cameraY = 0f, float zoom = 1f)
 
 
@@ -23710,6 +23771,19 @@ public partial class Character
 
 
             Vector2 drawPos = new Vector2(drawX, drawY);
+            // Psych Character (sparrow): playAnim sets offset = raw animOffsets (NOT * scale) and the sprite scales about
+            // origin = frames[0] frameWidth/Height * 0.5 (updateHitbox in loadCharacterFile), so the frame top-left is
+            // x - animOffset + origin * (1 - scale). V-Slice's offset*scale formula is only right for scale 1.
+            if (_psychJsonChar && StageUsesPsychPositioning && !_sprite.UseTimelineAnchoring && Scale != 1f && _sprite.Sheet.FirstFrame is { } pff)
+            {
+                float ofw = (int)(pff.FrameWidth > 0 ? pff.FrameWidth : pff.SourceRect.Width) * 0.5f;
+                float ofh = (int)(pff.FrameHeight > 0 ? pff.FrameHeight : pff.SourceRect.Height) * 0.5f;
+                drawPos = new Vector2(cameraX - animOffX + ofw * (1f - Scale), cameraY - animOffY + ofh * (1f - Scale));
+            }
+            // Psych 1.0.4 draws atlas characters with the OLD flxanimate (Dot-Stuff 768740a): timeline point p at
+            // screenPos - offset + p * scale (origin 0,0; flipX mirrors about p.x = 0), not flixel-animate's (p - bounds.min).
+            if (_psychJsonChar && _sprite.UseTimelineAnchoring && _sprite.Sheet.GetTimelineBounds(_sprite.ResolvedAnimName) is { } ptb)
+                drawPos += new Vector2((FlipX ? -(ptb.X + ptb.W) : ptb.X) * Scale, ptb.Y * Scale);
 
 
 

@@ -20,6 +20,18 @@ namespace FNF_MonoGame.Scenes;
 /// </summary>
 public partial class PlayScene
 {
+    private bool _psychOnPauseCalled;
+    /// <summary>PlayState.update: controls.PAUSE -> callOnScripts('onPause'); Function_Stop = no pause menu (mods open
+    /// their own pause substate, e.g. Tabi's TabiPause.lua). Focus-loss/dev pauses do not call onPause.</summary>
+    private bool PsychPauseStopped(bool keyPress)
+    {
+        if (!keyPress || _paused) return false;
+        _psychOnPauseCalled = true;
+        string r = CallOnScripts("onPause");
+        if (r == FunkinLua.Function_Stop || r == FunkinLua.Function_StopAll) { _psychOnPauseCalled = false; return true; }
+        return false;
+    }
+
     // ---------------------------------------------------------------- score state (PlayState fields)
     private int _psScore, _psHits, _psMisses, _psCombo, _psTotalPlayed;
     private double _psTotalNotesHit, _psRatingPercent;
@@ -71,6 +83,13 @@ public partial class PlayScene
     public bool showComboNum { get; set; } = true;
     public bool showRating { get; set; } = true;
     public bool skipCountdown { get; set; }
+    /// <summary>PlayState.inCutscene (Tabi cutscene.lua sets it around its dialogue substate); stored for get/setProperty.</summary>
+    public bool inCutscene { get; set; }
+    /// <summary>PlayState.startedCountdown / endingSong for getProperty (WeekEnd 1 Set Camera Zoom.lua onUpdatePost only lerps
+    /// camGame/camHUD zoom while startedCountdown == true and endingSong == false; nil froze the zoom and piled up HUD bops).</summary>
+    public bool startedCountdown { get => PsychNotes ? _psychStartedCountdown : _psychStartedCountdownV; set { if (PsychNotes) _psychStartedCountdown = value; else _psychStartedCountdownV = value; } }
+    private bool _psychStartedCountdownV;
+    public bool endingSong { get; set; }
     public bool skipArrowStartTween { get; set; }
     public string introSoundsSuffix { get; set; } = "";
     // PlayState statics (instance getProperty('stageUI') is nil in Psych; use getPropertyFromClass('states.PlayState', ..))
@@ -79,7 +98,7 @@ public partial class PlayScene
     public static string uiPostfix { get; set; } = "";
     public static bool isPixelStage => stageUI == "pixel" || stageUI.EndsWith("-pixel");
     /// <summary>PlayState.SONG (static in Psych; getPropertyFromClass('states.PlayState', 'SONG.song')).</summary>
-    public PsychSongFacade SONG => new PsychSongFacade(this);
+    public static PsychSongFacade SONG => Current != null ? new PsychSongFacade(Current) : null; // static: HScript PlayState.SONG.song (Tabi voicesHelper.hx)
     public sealed class PsychSongFacade
     {
         private readonly PlayScene _p; public PsychSongFacade(PlayScene p) { _p = p; }
@@ -93,15 +112,36 @@ public partial class PlayScene
         public string stage => _p._chart?.Stage;
         public string format => "psych_v1";
         public double offset => 0;
-        public string arrowSkin => null;
+        public string arrowSkin => _p._chart?.PsychArrowSkin;
         public string splashSkin => null;
+        /// <summary>SONG.notes[i] (SwagSection): mustHitSection/gfSection/altAnim/sectionBeats. WeekEnd 1 abot-speaker.lua reads
+        /// getPropertyFromClass('states.PlayState', 'SONG.notes[curSection].mustHitSection') for the pupils' start direction.</summary>
+        public System.Collections.Generic.List<PsychSectionView> notes
+        {
+            get
+            {
+                var l = new System.Collections.Generic.List<PsychSectionView>();
+                if (_p._chart?.Sections != null) foreach (var sec in _p._chart.Sections) l.Add(new PsychSectionView(sec));
+                return l;
+            }
+        }
+    }
+    public sealed class PsychSectionView
+    {
+        private readonly FNF_MonoGame.Gameplay.Section _s; public PsychSectionView(FNF_MonoGame.Gameplay.Section s) { _s = s; }
+        public bool mustHitSection { get => _s.MustHitSection; set => _s.MustHitSection = value; }
+        public bool gfSection { get => _s.GfSection; set => _s.GfSection = value; }
+        public bool altAnim { get => _s.AltAnim; set => _s.AltAnim = value; }
+        public double sectionBeats => _s.LengthInSteps / 4.0;
     }
     /// <summary>strumLineNotes / playerStrums / opponentStrums groups (members + length) for getProperty / HScript.</summary>
     public PsychStrumGroup strumLineNotes => new PsychStrumGroup(this, 0, 8);
     public PsychStrumGroup opponentStrums => new PsychStrumGroup(this, 0, 4);
     public PsychStrumGroup playerStrums => new PsychStrumGroup(this, 4, 4);
-    public sealed class PsychStrumGroup
+    public sealed class PsychStrumGroup : System.Collections.IEnumerable
     {
+        /// <summary>HScript `for (strum in game.strumLineNotes)` iterates the group members (FlxTypedGroup iterator).</summary>
+        public System.Collections.IEnumerator GetEnumerator() => members.GetEnumerator();
         private readonly PlayScene _p; private readonly int _start, _n;
         public PsychStrumGroup(PlayScene p, int start, int n) { _p = p; _start = start; _n = n; }
         public int length => _n;
@@ -119,6 +159,13 @@ public partial class PlayScene
         public bool visible { get => M?.Visible ?? true; set { if (M != null) M.Visible = value; } }
         public float direction { get => M?.Direction ?? 90; set { if (M != null) M.Direction = value; } }
         public int noteData => _i % 4;
+        /// <summary>StrumNote.cameras: an HScript FlxCamera moves the whole Psych note field to that camera.</summary>
+        public object cameras
+        {
+            get => new object[] { (object)_p._psyStrumCam ?? FNF_MonoGame.Engine.PsychEngine.PsychCamera.HudCam };
+            set { var f = value is System.Collections.IList l ? (l.Count > 0 ? l[0] : null) : HxUtil.ArrayFirst(value); _p._psyStrumCam = f as HxFlxCamera; }
+        }
+        public object camera { get => cameras is object[] a ? a[0] : null; set => cameras = new object[] { value }; }
         public int player => _i < 4 ? 0 : 1;
         public bool downScroll => ClientPrefs.Data.DownScroll;
     }
@@ -184,16 +231,19 @@ public partial class PlayScene
     internal int PsychNoteIndex(object note)
     {
         if (note == null) return -1;
-        if (PsychNotes && note is PNote pl) return PsychGroupIndexOfHead(pl);
+        if (PsychNotes && note is PNote pl) return PsychGroupIndexEnsure(() => PsychGroupIndexOfHead(pl));
         var m = PsychNotesMembers();
         for (int i = 0; i < m.Count; i++)
             if (ReferenceEquals(m[i], note) || (note is PNote pn && pn.Source != null && ReferenceEquals(m[i].Source, pn.Source))) return i;
         return -1;
     }
 
-    /// <summary>Psych gfGroup.scrollFactor = 0.95 (PlayState.create); dad/bf groups 1.</summary>
+    /// <summary>Psych gfGroup.scrollFactor = 0.95 (PlayState.create; FlxSpriteGroup passes it to gf); dad/bf groups 1.
+    /// A script write to char.scrollFactor (Character.scrollFactor) overrides it.</summary>
     internal Microsoft.Xna.Framework.Vector2 PsychCharScrollFactor(Gameplay.Character c)
-        => ReferenceEquals(c, _girlfriend) && PsychNotes ? new Microsoft.Xna.Framework.Vector2(0.95f, 0.95f) : Microsoft.Xna.Framework.Vector2.One;
+        => c?.PsychScrollFactor ?? (ReferenceEquals(c, _girlfriend) && PsychNotes ? new Microsoft.Xna.Framework.Vector2(0.95f, 0.95f) : Microsoft.Xna.Framework.Vector2.One);
+    /// <summary>Scroll factor the girlfriend is drawn with: Psych songs = gf.scrollFactor (0.95), V-Slice = stage prop data.</summary>
+    private Microsoft.Xna.Framework.Vector2 GfDrawScroll => PsychNotes && _girlfriend != null ? PsychCharScrollFactor(_girlfriend) : _gfCharScroll;
 
     /// <summary>Untrimmed size of the frame a Lua sprite shows (flixel frameWidth/frameHeight).</summary>
     internal static (float W, float H) PsychFrameSize(StaticStageProp p) { var f = PsychFrameInfo(p); return (f.W, f.H); }

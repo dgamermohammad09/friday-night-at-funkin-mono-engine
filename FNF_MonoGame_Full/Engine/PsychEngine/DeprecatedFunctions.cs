@@ -13,14 +13,14 @@ public static class DeprecatedFunctions
     private static void CallGlobal(Script lua, string name, params object[] args)
     {
         var fn = lua.Globals.Get(name);
-        if (fn.Type == DataType.Function)
+        if (fn.Type == DataType.Function || fn.Type == DataType.ClrFunction) // C# callbacks are ClrFunction (setLuaSpriteScrollFactor was a no-op)
             lua.Call(fn, args);
     }
 
     private static DynValue CallGlobalValue(Script lua, string name, params object[] args)
     {
         var fn = lua.Globals.Get(name);
-        if (fn.Type == DataType.Function)
+        if (fn.Type == DataType.Function || fn.Type == DataType.ClrFunction) // C# callbacks are ClrFunction (setLuaSpriteScrollFactor was a no-op)
             return lua.Call(fn, args);
         return DynValue.Nil;
     }

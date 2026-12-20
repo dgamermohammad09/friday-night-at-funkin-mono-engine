@@ -79,6 +79,14 @@ public sealed class RuntimeShader
         if (!_uniforms.TryGetValue(n, out var u)) return null;
         var r = new double[u.Size]; for (int i = 0; i < u.Size; i++) r[i] = Comp(_u[u.Slot], i); return r;
     }
+    // FlxRuntimeShader API for HScript (game.createRuntimeShader(name).setSampler2D / setFloat ...)
+    public void setFloat(string n, double v) => SetFloat(n, v);
+    public double getFloat(string n) => GetFloat(n);
+    public void setSampler2D(string n, object bitmap)
+    {
+        var tex = bitmap as Texture2D ?? (bitmap as FNF_MonoGame.Scenes.HxFlxGraphic)?.bitmap as Texture2D;
+        if (tex != null) SetSampler(n, tex);
+    }
     public void SetSampler(string n, Texture2D tex)
     {
         if (Effect == null || !_samplerSlots.TryGetValue(n, out int slot) || slot < 1 || slot > 3) return;
@@ -211,7 +219,12 @@ float4 flixel_texture2D_(Texture2D _t_, SamplerState _s_, float2 _coord_)
         body = Regex.Replace(body, @"(?<=[\w\)\]])\.([stpq]{1,4})\b(?!\s*\()", m => "." + new string(m.Groups[1].Value.Select(ch => ch == 's' ? 'x' : ch == 't' ? 'y' : ch == 'p' ? 'z' : 'w').ToArray()));
         body = RewriteCalls(body);
         body = RewriteMatMul(body);
-        body = StaticGlobals(body);
+        var globalInits = new List<string>();
+        body = StaticGlobals(body, globalInits);
+        // shadertoy ports: '#define mainImage main' + 'void mainImage(void)' (Tabi perspective.frag): the entry point is the macro name
+        foreach (Match dm in Regex.Matches(body, @"^[ \t]*#define[ \t]+(\w+)[ \t]+main[ \t]*$", RegexOptions.Multiline))
+            body = Regex.Replace(body, @"\bvoid\s+" + dm.Groups[1].Value + @"\s*\(\s*(void)?\s*\)", "void main()");
+        body = Regex.Replace(body, @"^[ \t]*#define[ \t]+\w+[ \t]+main[ \t]*$", "", RegexOptions.Multiline);
         body = Regex.Replace(body, @"\bvoid\s+main\s*\(\s*(void)?\s*\)", "void _glsl_main()");
         if (Regex.IsMatch(body, @"\w\s*\*\s*float[234]x[234]\b|float[234]x[234]\s+\w+\s*=") && Regex.IsMatch(body, @"float[234]x[234]"))
             Console.WriteLine($"[LUA-SHADER] {Name}: matrix maths: only matrix-variable products are reordered (mul), other matrix expressions are kept as written");
@@ -221,6 +234,11 @@ float4 flixel_texture2D_(Texture2D _t_, SamplerState _s_, float2 _coord_)
         o.Append(globals);
         o.Append(Header);
         o.Append(body);
+        // GLSL evaluates non-const global initializers at the start of main (they may read the varyings, e.g. Tabi
+        // perspective.frag 'vec2 uv = openfl_TextureCoordv.xy;'); HLSL static initializers run before PSMain sets them.
+        o.Append("\nvoid _glsl_globals_init()\n{\n");
+        foreach (var gi in globalInits) o.Append("    ").Append(gi).Append('\n');
+        o.Append("}\n");
         o.Append(@"
 float4 PSMain(float4 _pos_ : SV_Position, float4 _col_ : COLOR0, float2 _uv0_ : TEXCOORD0) : SV_Target
 {
@@ -228,6 +246,7 @@ float4 PSMain(float4 _pos_ : SV_Position, float4 _col_ : COLOR0, float2 _uv0_ : 
     openfl_ColorMultiplierv = float4(_col_.rgb, 1.0); openfl_ColorOffsetv = float4(0.0, 0.0, 0.0, 0.0);
     _fragCoord = float4(_pos_.xy, 0.0, 1.0);
     _fragColor = float4(0.0, 0.0, 0.0, 0.0);
+    _glsl_globals_init();
     _glsl_main();
     float4 _o_ = _fragColor;
     // flixel output is premultiplied; the port's sprite batches blend straight alpha
@@ -290,7 +309,7 @@ float4 PSMain(float4 _pos_ : SV_Position, float4 _col_ : COLOR0, float2 _uv0_ : 
     }
 
     /// <summary>HLSL globals without 'static' are uniforms: prefix file-scope variable declarations.</summary>
-    private static string StaticGlobals(string s)
+    private static string StaticGlobals(string s, List<string> inits = null)
     {
         var o = new StringBuilder();
         int depth = 0; int stmtStart = 0;
@@ -308,6 +327,14 @@ float4 PSMain(float4 _pos_ : SV_Position, float4 _col_ : COLOR0, float2 _uv0_ : 
                 {
                     // whole statement up to here belongs to o already except this declaration
                     o.Length -= (i - stmtStart);
+                    var gm = inits != null ? Regex.Match(t, @"^(float|int|bool|uint|float[234]|int[234]|bool[234]|float[234]x[234])\s+(\w+)\s*=\s*([^;{}\[\]]+);$", RegexOptions.Singleline) : Match.Empty;
+                    if (gm.Success)
+                    {
+                        // non-const global with initializer: declare static, assign in _glsl_globals_init()
+                        o.Append(stmt.Substring(0, lead)).Append("static ").Append(gm.Groups[1].Value).Append(' ').Append(gm.Groups[2].Value);
+                        inits.Add(gm.Groups[2].Value + " = " + gm.Groups[3].Value.Trim() + ";");
+                    }
+                    else
                     o.Append(stmt.Substring(0, lead)).Append("static ").Append(t.Substring(0, t.Length - 1));
                 }
                 stmtStart = i + 1;

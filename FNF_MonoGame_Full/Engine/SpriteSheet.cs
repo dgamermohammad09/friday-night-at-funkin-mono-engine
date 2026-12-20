@@ -24,7 +24,10 @@ public class SpriteFrame
     /// </summary>
     public int FrameHeight { get; set; }
     /// <summary>Texture this frame lives in when merged from another atlas (multisparrow / multianimateatlas). Null = sheet texture.</summary>
-    public Texture2D Texture { get; set; }
+    public Texture2D Texture { get => _texture ?? Bake?.Tex; set => _texture = value; }
+    private Texture2D _texture;
+    /// <summary>Filtered MovieClip baked into one bitmap (<see cref="AtlasFilters"/>); SourceRect covers the whole bake.</summary>
+    public FilterBake Bake { get; set; }
 
     // flixel-animate element effects inherited from enclosing symbol instances (ColorTransform alphaMultiplier and
     // MovieClip blend). Carried on cached clones so the (frame, matrix) part tuples stay unchanged.
@@ -48,7 +51,7 @@ public class SpriteFrame
         var m = new SpriteFrame
         {
             Name = b.Name, SourceRect = b.SourceRect, Offset = b.Offset, Rotated = b.Rotated,
-            FrameWidth = b.FrameWidth, FrameHeight = b.FrameHeight, Texture = b.Texture, Mask = mask
+            FrameWidth = b.FrameWidth, FrameHeight = b.FrameHeight, Texture = b.Texture, Bake = b.Bake, Mask = mask
         };
         return m.WithFx(ElemAlpha, ElemBlend);
     }
@@ -68,7 +71,7 @@ public class SpriteFrame
             c = new SpriteFrame
             {
                 Name = b.Name, SourceRect = b.SourceRect, Offset = b.Offset, Rotated = b.Rotated,
-                FrameWidth = b.FrameWidth, FrameHeight = b.FrameHeight, Texture = b.Texture,
+                FrameWidth = b.FrameWidth, FrameHeight = b.FrameHeight, Texture = b.Texture, Bake = b.Bake,
                 ElemAlpha = na, ElemBlend = nb, _fxBase = b, Mask = b.Mask
             };
             b._fxCache[key] = c;
@@ -126,6 +129,8 @@ public class SpriteSheet
     /// cached in CompositeAnimations for subsequent frames.
     /// </summary>
     public Dictionary<string, JITCompositeInfo> JITComposites { get; } = new();
+    /// <summary>Animation.json path (dev dump/hash context for deferred and JIT composites).</summary>
+    public string DebugPath;
     /// <summary>
     /// Logical frame size (width/height) for composite animations, based on the FIRST frame
     /// (typically idle) rather than the global padded bounding box. This matches HaxeFlixel's
@@ -178,6 +183,8 @@ public class SpriteSheet
     /// </summary>
     /// <summary>Frame labels of the main timeline (flixel-animate addByFrameLabel animations).</summary>
     public HashSet<string> TimelineLabelNames { get; } = new(StringComparer.Ordinal);
+    /// <summary>Main-timeline start frame of each label (flxanimate anim '' plays the labels back to back) + main timeline length.</summary>
+    public Dictionary<string, int> TimelineLabelStarts { get; } = new(StringComparer.Ordinal); public int MainTimelineLength;
     public HashSet<string> SymbolAnimKeys { get; } = new(StringComparer.Ordinal);
     /// <summary>flixel-animate Timeline.getWholeBounds of a library symbol's own timeline (addBySymbol anims).</summary>
     public Func<string, (float X, float Y, float W, float H)?> SymbolBoundsFn { get; set; }
@@ -332,6 +339,90 @@ public class SpriteSheet
     };
     private static BlendState CompositeBlendFor(int openflBlend)
         => openflBlend == 0 ? _rtCompositeAdd : openflBlend == 12 ? _rtCompositeScreen : _rtCompositeBlend;
+    // ---- Premultiplied sampling for composites ----
+    // OpenFL uploads textures premultiplied, so flixel-animate's smoothed (bilinear) part draws filter premultiplied
+    // texels. The atlas here is straight alpha with black transparent texels: bilinear filtering of a scaled/rotated
+    // part mixed that black into the part's antialiased edge, leaving a dark seam wherever a part edge lies over
+    // another part (Mom's head ring). Composites now sample a GPU premultiplied copy of the used atlas region.
+    private static readonly BlendState _pmCopy = new BlendState
+    {
+        ColorSourceBlend = Blend.SourceAlpha, ColorDestinationBlend = Blend.Zero,
+        AlphaSourceBlend = Blend.One, AlphaDestinationBlend = Blend.Zero,
+    };
+    private static readonly BlendState _rtCompositeAddPm = new BlendState
+    {
+        ColorSourceBlend = Blend.One, ColorDestinationBlend = Blend.One,
+        AlphaSourceBlend = Blend.Zero, AlphaDestinationBlend = Blend.One,
+    };
+    public static bool PremulComposites = Environment.GetEnvironmentVariable("FNF_PMCOMP") != "0";
+    private sealed class PremulRegion : IDisposable
+    {
+        public RenderTarget2D Tex; public Point Org; public bool Borrowed;
+        public void Dispose() { if (!Borrowed) Tex?.Dispose(); Tex = null; }
+        /// <summary>Normal / ADD parts are drawn from the premultiplied copy; SCREEN keeps the straight path.</summary>
+        public bool Covers(SpriteFrame f) => Tex != null && f.ElemBlend != 12 && f.Mask == null;
+        public Rectangle Src(Rectangle r) => new Rectangle(r.X - Org.X, r.Y - Org.Y, r.Width, r.Height);
+        public static BlendState Blend(int openflBlend) => openflBlend == 0 ? _rtCompositeAddPm : BlendState.AlphaBlend;
+        public static Color Tint(float a) { a = Math.Min(1f, a); return new Color(a, a, a, a); }
+    }
+    /// <summary>Premultiplied GPU copy (point sampled, exact) of the atlas region used by these parts (+1 px so
+    /// bilinear edge taps see the same neighbours as in the atlas). Null when disabled or nothing to copy.</summary>
+    private static PremulRegion MakePremulRegion(GraphicsDevice gd, Texture2D atlas,
+        List<List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)>> tickParts)
+    {
+        if (!PremulComposites || atlas == null) return null;
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+        foreach (var parts in tickParts)
+            foreach (var pp in parts)
+            {
+                if (pp.Frame.ElemBlend == 12 || pp.Frame.Mask != null || pp.Frame.Bake != null) continue;
+                var r = pp.Frame.SourceRect;
+                if (r.Width <= 0 || r.Height <= 0) continue;
+                x0 = Math.Min(x0, r.X); y0 = Math.Min(y0, r.Y); x1 = Math.Max(x1, r.Right); y1 = Math.Max(y1, r.Bottom);
+            }
+        if (x0 == int.MaxValue) return null;
+        x0 = Math.Max(0, x0 - 1); y0 = Math.Max(0, y0 - 1); x1 = Math.Min(atlas.Width, x1 + 1); y1 = Math.Min(atlas.Height, y1 + 1);
+        int w = x1 - x0, h = y1 - y0;
+        if (w <= 0 || h <= 0) return null;
+        if (PremulScope > 0)
+        {   // one sheet load: every label of this atlas samples one shared copy (was one GPU copy per label)
+            var want = new Rectangle(0, 0, atlas.Width, atlas.Height); // whole atlas: one copy per sheet load
+            if (s_pmShared?.Tex != null && ReferenceEquals(s_pmAtlas, atlas) && s_pmRect.Contains(want))
+                return new PremulRegion { Tex = s_pmShared.Tex, Org = s_pmShared.Org, Borrowed = true };
+            if (s_pmShared?.Tex != null && ReferenceEquals(s_pmAtlas, atlas)) want = Rectangle.Union(want, s_pmRect);
+            s_pmShared?.Dispose(); s_pmShared = null; s_pmAtlas = null;
+            PremulScope--;
+            var made = MakePremulRegion(gd, atlas, want);
+            PremulScope++;
+            if (made == null) return MakePremulRegion(gd, atlas, new Rectangle(x0, y0, w, h)); // too big for one RT
+            s_pmShared = made; s_pmAtlas = atlas; s_pmRect = want;
+            return new PremulRegion { Tex = made.Tex, Org = made.Org, Borrowed = true };
+        }
+        return MakePremulRegion(gd, atlas, new Rectangle(x0, y0, w, h));
+    }
+    internal static int PremulScope;
+    private static PremulRegion s_pmShared; private static Texture2D s_pmAtlas; private static Rectangle s_pmRect;
+    internal static void EndPremulScope()
+    {
+        if (--PremulScope > 0) return;
+        PremulScope = 0; s_pmShared?.Dispose(); s_pmShared = null; s_pmAtlas = null;
+    }
+    private static PremulRegion MakePremulRegion(GraphicsDevice gd, Texture2D atlas, Rectangle region)
+    {
+        int x0 = region.X, y0 = region.Y, w = region.Width, h = region.Height;
+        RenderTarget2D rt;
+        try { rt = new RenderTarget2D(gd, w, h); } catch { return null; }
+        gd.SetRenderTarget(rt);
+        gd.Clear(Color.Transparent);
+        {
+            var sb = SharedBatch(gd);
+            sb.Begin(SpriteSortMode.Deferred, _pmCopy, SamplerState.PointClamp, null, RasterizerState.CullNone);
+            sb.Draw(atlas, Vector2.Zero, new Rectangle(x0, y0, w, h), Color.White);
+            sb.End();
+        }
+        gd.SetRenderTarget(null);
+        return new PremulRegion { Tex = rt, Org = new Point(x0, y0) };
+    }
     private static readonly BlendState _rtCompositeBlend = new BlendState
     {
         ColorSourceBlend = Blend.SourceAlpha,
@@ -385,6 +476,12 @@ public class SpriteSheet
     /// </summary>
     /// <summary>Optional one-shot edit of Animation.json before parsing (used to replay FunkinSprite.scaleElement). Set, Load, then clear.</summary>
     [ThreadStatic] public static Action<JObject> AnimationJsonPatch;
+    /// <summary>flixel-animate swfMode for the next Load (set, Load, clear): MovieClip instances play their own timeline
+    /// like graphics (MovieClipInstance.getFrameIndex -> SymbolInstance.getFrameIndex) instead of frame 0.
+    /// The original sets it for atlas characters without atlasSettings (CharacterData.DEFAULT_ATLASSETTINGS),
+    /// the Freeplay DJ and Character Select players/GF; FunkinSprite atlases default to false.</summary>
+    [ThreadStatic] public static bool SwfMode;
+    private static readonly bool NoSwf = Environment.GetEnvironmentVariable("FNF_NOSWF") == "1";   // dev A/B: old frame-0 MovieClips
     /// <summary>flixel-animate Layer._loadJson: a mask layer (LT "Clp"/"Clipper") gets visible = false, and a masked layer
     /// (Clpb) whose clipper is not found ABOVE it is hidden too. Hidden layers are neither drawn nor part of the timeline
     /// bounds (Timeline.getBounds skips !layer.visible). The port does not clip masked layers (drawn unmasked).</summary>
@@ -416,14 +513,56 @@ public class SpriteSheet
     internal static readonly bool LoadLog = Environment.GetEnvironmentVariable("FNF_LOADLOG") == "1";
     /// <summary>Device for JIT composites rendered from PlayAnimation (set by every Load).</summary>
     public static GraphicsDevice JitDevice;
-    public static SpriteSheet Load(Game game, string basePath, bool preRenderComposites = false, string[] preRenderFilter = null, bool deferComposites = false, bool applyStageInstanceTransform = false, bool applyTRP = false, bool sparrowOnly = false)
+    public static SpriteSheet Load(Game game, string basePath, bool preRenderComposites = false, string[] preRenderFilter = null, bool deferComposites = false, bool applyStageInstanceTransform = false, bool applyTRP = false, bool sparrowOnly = false, bool swfMode = false)
     {
         if (game?.GraphicsDevice != null) JitDevice = game.GraphicsDevice;
         var sw = LoadLog ? System.Diagnostics.Stopwatch.StartNew() : null;
-        var r = LoadCore(game, basePath, preRenderComposites, preRenderFilter, deferComposites, applyStageInstanceTransform, applyTRP, sparrowOnly);
+        bool prevSwf = SwfMode; SwfMode = !NoSwf && (prevSwf || swfMode);
+        string poolKey = $"{basePath}|{preRenderComposites}|{(preRenderFilter == null ? "" : string.Join(",", preRenderFilter))}|{deferComposites}|{applyStageInstanceTransform}|{applyTRP}|{sparrowOnly}|{SwfMode}|{AnimationJsonPatch != null}|{LazyCompositeKeep?.Count ?? -1}";
+        if (PoolTake(poolKey) is SpriteSheet pooled) { SwfMode = prevSwf; if (sw != null) Console.WriteLine($"[SHEETLOAD] {sw.Elapsed.TotalMilliseconds:F0} ms {basePath} (retry pool)"); return pooled; }
+        SpriteSheet r;
+        try { r = LoadCore(game, basePath, preRenderComposites, preRenderFilter, deferComposites, applyStageInstanceTransform, applyTRP, sparrowOnly); }
+        finally { SwfMode = prevSwf; }
+        if (r != null) r.PoolKey = poolKey;
         if (sw != null) Console.WriteLine($"[SHEETLOAD] {sw.Elapsed.TotalMilliseconds:F0} ms {basePath} prerender={preRenderComposites} defer={deferComposites}");
         return r;
     }
+
+    // ---- retry-in-place reuse (PlayScene.Retry.cs; PlayState.resetSong keeps its characters) ----
+    // The dying PlayScene donates its characters' loaded sheets (bucket = character slot + id); the retried scene's
+    // character loads (same bucket, same Load arguments) take them back instead of re-parsing the atlases. Merges done
+    // by Character.LoadSprites on a reused primary sheet are no-ops (ContainsKey guards). Unclaimed sheets are disposed
+    // by PoolEnd() once the characters are loaded.
+    internal string PoolKey;
+    private static Dictionary<string, List<SpriteSheet>> s_pool;
+    /// <summary>Bucket of the character currently loading (set by PlayScene around Character.LoadSprites).</summary>
+    public static string PoolBucket;
+    public static bool PoolDonate(string bucket, SpriteSheet s)
+    {
+        if (s == null || s.PoolKey == null || bucket == null) return false;
+        s_pool ??= new Dictionary<string, List<SpriteSheet>>();
+        string k = bucket + "\n" + s.PoolKey;
+        if (!s_pool.TryGetValue(k, out var l)) s_pool[k] = l = new List<SpriteSheet>();
+        if (!l.Contains(s)) l.Add(s);
+        return true;
+    }
+    private static SpriteSheet PoolTake(string key)
+    {
+        if (s_pool == null || PoolBucket == null) return null;
+        if (!s_pool.TryGetValue(PoolBucket + "\n" + key, out var l) || l.Count == 0) return null;
+        var s = l[l.Count - 1]; l.RemoveAt(l.Count - 1);
+        return s;
+    }
+    /// <summary>Dispose every donated sheet nobody took back; returns how many.</summary>
+    public static int PoolEnd()
+    {
+        if (s_pool == null) return 0;
+        int n = 0;
+        foreach (var l in s_pool.Values) foreach (var s in l) { s.Dispose(); n++; }
+        s_pool = null; PoolBucket = null;
+        return n;
+    }
+
     private static SpriteSheet LoadCore(Game game, string basePath, bool preRenderComposites, string[] preRenderFilter, bool deferComposites, bool applyStageInstanceTransform, bool applyTRP, bool sparrowOnly)
     {
         t_anchorKw = null; t_anchors = null; // FlxSpriteElement anchors (see AnchorKeywords)
@@ -511,7 +650,13 @@ public class SpriteSheet
     /// </summary>
     private static SpriteSheet LoadFromSpritemap(Game game, string pngPath, string spritemapJsonPath, string animationJsonPath, bool preRenderComposites, string[] preRenderFilter = null, bool deferComposites = false, bool applyStageInstanceTransform = false, bool applyTRP = false)
     {
-        var sheet = new SpriteSheet();
+        PremulScope++;
+        try { return LoadFromSpritemapCore(game, pngPath, spritemapJsonPath, animationJsonPath, preRenderComposites, preRenderFilter, deferComposites, applyStageInstanceTransform, applyTRP); }
+        finally { EndPremulScope(); }
+    }
+    private static SpriteSheet LoadFromSpritemapCore(Game game, string pngPath, string spritemapJsonPath, string animationJsonPath, bool preRenderComposites, string[] preRenderFilter, bool deferComposites, bool applyStageInstanceTransform, bool applyTRP)
+    {
+        var sheet = new SpriteSheet { DebugPath = animationJsonPath };
         if (AssetManager.AssetLog) Console.WriteLine($"[ASSETLOAD] {pngPath}");
         sheet.Texture = SpriteSheetTextureCache.Acquire(game.GraphicsDevice, pngPath);
         // Skip PremultiplyAlpha for spritemap textures � GetData/SetData on 4096�2048
@@ -566,6 +711,9 @@ public class SpriteSheet
                     else if (stiMX != null && stiMX.Count() >= 6)
                         sheet.StageOffset = new Vector2(stiMX[4].Value<float>(), stiMX[5].Value<float>());
                 }
+                else if (animData["ANIMATION"]?["StageInstance"]?["SYMBOL_Instance"]?["Matrix3D"] is JObject stiLong)
+                    // long-form export (WeekEnd 1 mod abot/systemEyes): StageInstance.SYMBOL_Instance.Matrix3D m30/m31
+                    sheet.StageOffset = new Vector2(stiLong["m30"]?.Value<float>() ?? 0f, stiLong["m31"]?.Value<float>() ?? 0f);
                 var symbolsByName = new Dictionary<string, JToken>(StringComparer.OrdinalIgnoreCase);
                 var symbolArray = animData["SD"]?["S"]
                                ?? animData["SYMBOL_DICTIONARY"]?["Symbols"];
@@ -710,6 +858,7 @@ public class SpriteSheet
                                     sheet.Animations[kvp.Key] = lazyPh;
                                     continue;
                                 }
+                                HashCtx = animationJsonPath + "|" + kvp.Key;
                                 var compositeFrames = PreRenderComposite(game.GraphicsDevice, sheet.Texture, tickParts);
                                 if (compositeFrames.Count > 0)
                                 {
@@ -895,7 +1044,7 @@ public class SpriteSheet
                                             for (int mt = mfStart; mt < mfEnd; mt++)
                                             {
                                                 int nTick = ResolveNestedTick(mfSi, ff, mt - mfIdx, nDur);
-                                                foreach (var (frame0, ca, cb, cc, cd, ctx, cty) in localTicks[nTick])
+                                                foreach (var (frame0, ca, cb, cc, cd, ctx, cty) in AtlasFilters.InstanceParts(mfSi, localTicks[nTick]))
                                                 {
                                                     var frame = frame0.WithFx(mfAlpha, mfBlend);
                                                     // Compose: world = SI_transform � local_part
@@ -921,8 +1070,8 @@ public class SpriteSheet
                             // flixel-animate Timeline.getWholeBounds(): union of EVERY main-timeline frame, including
                             // labels that are never played (e.g. picoBlazin 'Low Death Confirm') and unlabeled frames.
                             {
-                                { var syms = symbolsByName; var frs = framesByName; sheet.SymbolBoundsFn = nm => syms.TryGetValue(nm, out var sy) ? ComputeFlxAnimateWholeBounds(sy["TL"]?["L"] ?? sy["TIMELINE"]?["LAYERS"], syms, frs) : null; }
-                                try { sheet.WholeMainTimelineBounds = ComputeFlxAnimateWholeBounds(mainTimeline, symbolsByName, framesByName); }
+                                { var syms = symbolsByName; var frs = framesByName; bool swf = SwfMode; sheet.SymbolBoundsFn = nm => syms.TryGetValue(nm, out var sy) ? ComputeFlxAnimateWholeBounds(sy["TL"]?["L"] ?? sy["TIMELINE"]?["LAYERS"], syms, frs, swf) : null; }
+                                try { sheet.WholeMainTimelineBounds = ComputeFlxAnimateWholeBounds(mainTimeline, symbolsByName, framesByName, SwfMode); }
                                 catch (Exception ex) { Console.WriteLine($"[TL] bounds failed: {ex.Message}"); }
                                 if (Environment.GetEnvironmentVariable("FNF_TLLOG") == "1") Console.WriteLine($"[TL] {animationJsonPath} whole={sheet.WholeMainTimelineBounds} labels={labelList.Count} ticks={tickParts.Count}");
                             }
@@ -931,7 +1080,7 @@ public class SpriteSheet
                                 int startFrame = labelList[i].Key;
                                 int endFrame = labelDur.TryGetValue(startFrame, out int ldu) ? Math.Min(mainDuration, startFrame + ldu) : ((i + 1 < labelList.Count) ? labelList[i + 1].Key : mainDuration);
                                 string animName = labelList[i].Value;
-                                sheet.TimelineLabelNames.Add(animName);
+                                sheet.TimelineLabelNames.Add(animName); sheet.TimelineLabelStarts[animName] = startFrame; sheet.MainTimelineLength = mainDuration;
                                 if (t_anchors != null && t_anchors.TryGetValue(tickParts, out var anl)) { int ac = Math.Min(endFrame, anl.Count) - startFrame; if (ac > 0) { sheet.Anchors[animName] = anl.GetRange(startFrame, ac); var spl = new int[ac]; bool anySpl = false; for (int k = 0; k < ac; k++) { spl[k] = -1; foreach (var a in anl[startFrame + k]) spl[k] = Math.Max(spl[k], a.Idx); if (spl[k] >= 0 && spl[k] < tickParts[startFrame + k].Count) anySpl = true; } if (anySpl) sheet.AnchorSplit[animName] = spl; } }
                                 if (Environment.GetEnvironmentVariable("FNF_DUMP_PARTS") is string dumpSpec && animationJsonPath.Replace(Path.DirectorySeparatorChar, '/').Contains(dumpSpec.Split('|')[0]) && animName == dumpSpec.Split('|')[1])
                                 {
@@ -1024,7 +1173,7 @@ public class SpriteSheet
                                                 for (int pi = 0; pi < labelTicks.Count; pi++) lazyPh.Add(new SpriteFrame { Name = $"{animName}_{pi}", SourceRect = Rectangle.Empty });
                                                 if (!sheet.Animations.ContainsKey(animName)) sheet.Animations[animName] = lazyPh;
                                             }
-                                            var compositeFrames = lazyLbl ? new List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)>() : PreRenderComposite(game.GraphicsDevice, sheet.Texture, labelTicks, lblSplit);
+                                            HashCtx = animationJsonPath + "|" + animName; var compositeFrames = lazyLbl ? new List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)>() : PreRenderComposite(game.GraphicsDevice, sheet.Texture, labelTicks, lblSplit);
                                             if (lblSplit != null) sheet.CompositeAbove[animName] = PreRenderAbove(game.GraphicsDevice, sheet.Texture, labelTicks, lblSplit);
                                             if (compositeFrames.Count > 0)
                                             {
@@ -1295,6 +1444,7 @@ public class SpriteSheet
     {
         public Dictionary<string, JToken> Symbols;
         public Dictionary<string, SpriteFrame> Frames;
+        public bool SwfMode;
         public readonly Dictionary<string, TlRect> Cache = new(StringComparer.Ordinal);
         public readonly Dictionary<JToken, int> FrameCounts = new();
         public int Depth;
@@ -1405,7 +1555,7 @@ public class SpriteSheet
         string st = (si["ST"] ?? si["symbolType"])?.ToString() ?? "G";
         bool mc = st == "MC" || st.Equals("movieclip", StringComparison.OrdinalIgnoreCase);
         int fi;
-        if (mc) fi = 0;   // MovieClipInstance.getFrameIndex: swfMode false -> 0
+        if (mc && !ctx.SwfMode) fi = 0;   // MovieClipInstance.getFrameIndex: swfMode false -> 0
         else
         {
             int ff = (si["FF"] ?? si["firstFrame"])?.Value<int>() ?? 0;
@@ -1440,9 +1590,9 @@ public class SpriteSheet
 
     /// <summary>Timeline.getWholeBounds() of a timeline's layers (main timeline or a symbol's).</summary>
     private static (float X, float Y, float W, float H)? ComputeFlxAnimateWholeBounds(JToken layers,
-        Dictionary<string, JToken> symbols, Dictionary<string, SpriteFrame> frames)
+        Dictionary<string, JToken> symbols, Dictionary<string, SpriteFrame> frames, bool swfMode = false)
     {
-        var ctx = new TlBoundsCtx { Symbols = symbols, Frames = frames };
+        var ctx = new TlBoundsCtx { Symbols = symbols, Frames = frames, SwfMode = swfMode };
         int n = TlFrameCount(layers, ctx);
         TlRect? acc = null;
         for (int i = 0; i < n; i++)
@@ -1473,7 +1623,7 @@ public class SpriteSheet
     private static int ResolveNestedTick(JToken si, int firstFrame, int relTick, int duration)
     {
         string st = (si?["ST"] ?? si?["symbolType"])?.ToString();
-        if (st == "MC" || st == "movieclip") return 0;
+        if ((st == "MC" || st == "movieclip") && !SwfMode) return 0;
         int f = firstFrame + relTick;
         string lp = (si?["LP"] ?? si?["loop"])?.ToString();
         if (lp == "PO" || lp == "playonce") return Math.Clamp(f, 0, duration - 1);
@@ -1640,7 +1790,7 @@ public class SpriteSheet
                                 for (int t = tStart; t < tEnd; t++)
                                 {
                                     int nestedTick = ResolveNestedTick(si, firstFrame, t - index, nestedDuration);
-                                    var parts = localTicks[nestedTick];
+                                    var parts = AtlasFilters.InstanceParts(si, localTicks[nestedTick]);
                                     foreach (var (frame0, la, lb, lc, ld, ltx, lty) in parts)
                                     {
                                         var frame = frame0.WithFx(siAlpha, siBlend);
@@ -1707,12 +1857,75 @@ public class SpriteSheet
     {
         // Same atlas texture (shared via SpriteSheetTextureCache) + same parts = same pixels: reuse the render targets
         // made for the previous song/scene instead of re-rendering (character atlases were ~90% of a song's load time).
-        if (!SpriteSheetTextureCache.IsShared(atlas)) return PreRenderCompositeCore(graphicsDevice, atlas, tickParts, split);
+        AtlasFilters.EnsureBaked(graphicsDevice, atlas, tickParts);
+        if (!SpriteSheetTextureCache.IsShared(atlas)) return HashDump(PreRenderCompositeCore(graphicsDevice, atlas, tickParts, split));
         var key = CompositeKey(tickParts, split);
-        if (SpriteSheetTextureCache.TryGetComposite(atlas, key, out var hit)) return hit;
+        if (SpriteSheetTextureCache.TryGetComposite(atlas, key, out var hit)) return HashDump(hit);
         var made = PreRenderCompositeCore(graphicsDevice, atlas, tickParts, split);
         SpriteSheetTextureCache.AddComposite(atlas, key, made);
-        return made;
+        return HashDump(made);
+    }
+    /// <summary>Dev (FNF_COMPHASH=&lt;file&gt;): appends one line per composite tick with an order-independent hash of its
+    /// visible pixels in origin-relative coordinates (grid and tight cells hash the same) -> before/after art diffs.</summary>
+    [ThreadStatic] internal static string HashCtx;
+    private static readonly string _compHashFile = Environment.GetEnvironmentVariable("FNF_COMPHASH");
+    private static readonly string _compDump = Environment.GetEnvironmentVariable("FNF_COMPDUMP"); // "<dir>|<ctx substring>"
+    private static List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)> HashDump(List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)> frames)
+    {
+#if !XBOX_UWP
+        if (_compDump != null && frames != null && HashCtx != null && _compDump.Split('|') is { Length: 2 } cd && HashCtx.Contains(cd[1]))
+        {
+            try
+            {
+                string an = HashCtx.Substring(HashCtx.LastIndexOf('|') + 1).Replace(' ', '_');
+                for (int t = 0; t < frames.Count; t++)
+                {
+                    var (tex, r, o) = frames[t];
+                    if (tex == null || r.Width <= 0) continue;
+                    var px = new Color[r.Width * r.Height];
+                    tex.GetData(0, r, px, 0, px.Length);
+                    using var tmp = new Texture2D(tex.GraphicsDevice, r.Width, r.Height);
+                    tmp.SetData(px);
+                    using var fs = File.Create(Path.Combine(cd[0], $"comp_{an}_{t}_{o.X:0.###}_{o.Y:0.###}.png"));
+                    tmp.SaveAsPng(fs, r.Width, r.Height);
+                }
+            }
+            catch (Exception ex) { Console.WriteLine($"[COMPDUMP] failed: {ex.Message}"); }
+        }
+#endif
+        if (_compHashFile == null || frames == null) return frames;
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            var cache = new Dictionary<(Texture2D, Rectangle, int, int), string>();
+            for (int t = 0; t < frames.Count; t++)
+            {
+                var (tex, r, o) = frames[t];
+                int ox = (int)MathF.Round(o.X), oy = (int)MathF.Round(o.Y);
+                if (!cache.TryGetValue((tex, r, ox, oy), out var hs))
+                {
+                    var px = new Color[r.Width * r.Height];
+                    tex.GetData(0, r, px, 0, px.Length);
+                    ulong h = 0; long n = 0;
+                    for (int y = 0; y < r.Height; y++)
+                        for (int x = 0; x < r.Width; x++)
+                        {
+                            var c = px[y * r.Width + x];
+                            if (c.A == 0) continue;
+                            n++;
+                            ulong v = unchecked((ulong)(x - ox) * 0x9E3779B97F4A7C15UL ^ (ulong)(y - oy) * 0xC2B2AE3D27D4EB4FUL ^ (ulong)c.PackedValue * 0x165667B19E3779F9UL);
+                            v ^= v >> 29; v = unchecked(v * 0xBF58476D1CE4E5B9UL); v ^= v >> 32;
+                            h = unchecked(h + v);
+                        }
+                    hs = $"{h:X16} n={n}";
+                    cache[(tex, r, ox, oy)] = hs;
+                }
+                sb.Append(HashCtx).Append(" t=").Append(t).Append(' ').Append(hs).Append('\n');
+            }
+            lock (typeof(SpriteSheet)) File.AppendAllText(_compHashFile, sb.ToString());
+        }
+        catch (Exception ex) { Console.WriteLine($"[COMPHASH] failed: {ex.Message}"); }
+        return frames;
     }
     private static (ulong, ulong) CompositeKey(List<List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)>> tickParts, int[] split)
     {
@@ -1726,7 +1939,7 @@ public class SpriteSheet
             foreach (var (frame, a, b, c, d, tx, ty) in parts)
             {
                 var r = frame.SourceRect; Mix(r.X); Mix(r.Y); Mix(r.Width); Mix(r.Height);
-                Mix(frame.Rotated ? 1 : 0); MixF(frame.ElemAlpha); Mix(frame.ElemBlend);
+                Mix(frame.Rotated ? 1 : 0); MixF(frame.ElemAlpha); Mix(frame.ElemBlend); Mix(frame.Bake?.Id ?? 0);
                 MixF(a); MixF(b); MixF(c); MixF(d); MixF(tx); MixF(ty);
             }
         }
@@ -1743,7 +1956,8 @@ public class SpriteSheet
         List<List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)>> tickParts,
         int[] split)
     {
-        if (TightComposites) return PreRenderCompositeTight(graphicsDevice, atlas, tickParts, split);
+        AtlasFilters.EnsureBaked(graphicsDevice, atlas, tickParts);
+        if (TightNow) { TightUsed = true; return PreRenderCompositeTight(graphicsDevice, atlas, tickParts, split); }
 
         var result = new List<(Texture2D, Rectangle, Vector2)>();
         // Compute a global bounding box across ALL ticks so every frame is
@@ -1826,6 +2040,14 @@ public class SpriteSheet
         atlasH = Math.Min(atlasH, MAX_TEX);
         int actualCols = Math.Max(1, atlasW / Math.Max(1, gWidth));
         int maxCells = actualCols * (atlasH / Math.Max(1, gHeight));
+        // A label with more frames than fit in one MAX_TEX x MAX_TEX grid (e.g. picoExplosionDeath 'intro': 92 cells of
+        // 2311x1748 -> only 7x9 = 63 fit) used to repeat the last rendered cell for every later tick (art frozen at
+        // tick 62 = slim mouth / ring-blob RETRY smoke). Pack those with the tight multi-page path (pixel-identical).
+        if (uniqueCount > maxCells)
+        {
+            Console.WriteLine($"[COMPOSITE-OVERFLOW] cells={uniqueCount} fit={maxCells} cell={gWidth}x{gHeight} -> tight pages");
+            return PreRenderCompositeTight(graphicsDevice, atlas, tickParts, split);
+        }
         // Create ONE atlas RenderTarget2D for all unique frames
         if (_compLog)
         {
@@ -1859,6 +2081,7 @@ public class SpriteSheet
             maskTmpA = new RenderTarget2D(graphicsDevice, gWidth, gHeight, false, SurfaceFormat.Color, DepthFormat.None, 0, RenderTargetUsage.PreserveContents); // re-bound after the masker pass
             maskTmpB = new RenderTarget2D(graphicsDevice, gWidth, gHeight);
         }
+        using var pm = MakePremulRegion(graphicsDevice, atlas, tickParts); // before binding rt (its own RT switch)
         graphicsDevice.SetRenderTarget(rt);
         graphicsDevice.Clear(Color.Transparent);
         // Use per-body-part Matrix transforms for full affine fidelity (including skew/shear).
@@ -1866,7 +2089,7 @@ public class SpriteSheet
         // separate by ~5-15px. Instead, we pass the full 2D affine matrix [a,b,c,d,tx,ty] as
         // SpriteBatch's transformMatrix, which correctly transforms all 4 sprite corners.
         // One Begin/End per body part is fine since PreRenderComposite runs once during loading.
-        using var sb = new SpriteBatch(graphicsDevice);
+        var sb = SharedBatch(graphicsDevice);
         foreach (var ti in uniqueTickIdx)
         {
             int cellIdx = uniqueMap[tickKeys[ti]];
@@ -1914,10 +2137,13 @@ public class SpriteSheet
                 // produce matrices with negative determinant, reversing triangle winding.
                 // SymbolInstance.draw: alphaMultiplier <= 0 -> not drawn (bounds above still include it).
                 if (frame.ElemAlpha <= 0f) continue;
-                sb.Begin(SpriteSortMode.Deferred, CompositeBlendFor(frame.ElemBlend),
+                bool usePm = pm != null && pm.Covers(frame);
+                sb.Begin(SpriteSortMode.Deferred, (usePm || frame.Bake != null) ? PremulRegion.Blend(frame.ElemBlend) : CompositeBlendFor(frame.ElemBlend),
                     rasterizerState: RasterizerState.CullNone,
                     transformMatrix: transformMatrix);
-                sb.Draw(atlas, Vector2.Zero, frame.SourceRect, new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)));
+                if (frame.Bake != null) { if (frame.Bake.Tex != null) sb.Draw(frame.Bake.Tex, Vector2.Zero, frame.SourceRect, PremulRegion.Tint(frame.ElemAlpha)); }
+                else if (usePm) sb.Draw(pm.Tex, Vector2.Zero, pm.Src(frame.SourceRect), PremulRegion.Tint(frame.ElemAlpha));
+                else sb.Draw(atlas, Vector2.Zero, frame.SourceRect, new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)));
                 sb.End();
             }
         }
@@ -1957,6 +2183,14 @@ public class SpriteSheet
 #else
     public static bool TightComposites = Environment.GetEnvironmentVariable("FNF_TIGHTCOMP") == "1";
 #endif
+    /// <summary>Desktop: songs (PlayScene current, set by FNFGame each frame) pack tightly too: ~45 % less GPU memory and
+    /// a faster first song load; FNF_COMPVERIFY measured the cells within 1-3/255 of the grid render on tutorial,
+    /// darnell, 2hot, stress, eggnog erect. Menus (Freeplay DJ) keep the grid. FNF_TIGHTCOMP=0 = grid everywhere.</summary>
+    public static bool TightScope;
+    public static readonly bool TightSongsAllowed = Environment.GetEnvironmentVariable("FNF_TIGHTCOMP") != "0";
+    /// <summary>Some composite was packed tightly (draw code must apply CompositeCells trim offsets).</summary>
+    public static bool TightUsed;
+    private static bool TightNow => TightComposites || (TightScope && TightSongsAllowed);
 
     private static string TickKey(List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)> parts, int partEnd, float gMinX, float gMinY)
     {
@@ -1968,7 +2202,7 @@ public class SpriteSheet
             sb.Append(r.X).Append(',').Append(r.Y).Append(',').Append(r.Width).Append(',').Append(r.Height).Append(f.Rotated ? 'r' : 'n')
               .Append(BitConverter.SingleToInt32Bits(f.ElemAlpha)).Append(',').Append(f.ElemBlend).Append(',')
               .Append(f.Texture == null ? 0 : f.Texture.GetHashCode()).Append(',')
-              .Append(f.Mask == null ? 0 : f.Mask.GetHashCode()).Append(',')
+              .Append(f.Mask == null ? 0 : f.Mask.GetHashCode()).Append(',').Append(f.Bake == null ? 0 : f.Bake.Id).Append(',')
               .Append(BitConverter.SingleToInt32Bits(a)).Append(',').Append(BitConverter.SingleToInt32Bits(b)).Append(',')
               .Append(BitConverter.SingleToInt32Bits(c)).Append(',').Append(BitConverter.SingleToInt32Bits(d)).Append(',')
               .Append(BitConverter.SingleToInt32Bits(tx - gMinX)).Append(',').Append(BitConverter.SingleToInt32Bits(ty - gMinY)).Append(';');
@@ -2080,8 +2314,11 @@ public class SpriteSheet
             maskTmpB = new RenderTarget2D(graphicsDevice, gWidth, gHeight);
         }
         var pages = new RenderTarget2D[pageSizes.Count];
-        using (var sb = new SpriteBatch(graphicsDevice))
+        using var pm = MakePremulRegion(graphicsDevice, atlas, tickParts);
+        bool gClamped = gMaxX - gMinX > 4096f || gMaxY - gMinY > 4096f;
+        var pb = PartBatch.Enabled ? PartBatch.Shared(graphicsDevice) : null;
         {
+            var sb = SharedBatch(graphicsDevice);
             for (int p = 0; p < pages.Length; p++)
             {
                 pages[p] = hasMasks
@@ -2089,6 +2326,7 @@ public class SpriteSheet
                     : new RenderTarget2D(graphicsDevice, pageSizes[p].W, pageSizes[p].H);
                 graphicsDevice.SetRenderTarget(pages[p]);
                 graphicsDevice.Clear(Color.Transparent);
+                var pageRect = new Rectangle(0, 0, pageSizes[p].W, pageSizes[p].H);
                 for (int i = 0; i < nCells; i++)
                 {
                     if (reused[i] != null || cellPage[i] != p) continue;
@@ -2096,10 +2334,15 @@ public class SpriteSheet
                     int partEnd = cellEnd[i];
                     // same as the grid path with the cell placed at (cellX - kx, cellY - ky) in global-cell space
                     float baseX = cellX[i] - cellKX[i], baseY = cellY[i] - cellKY[i];
+                    // scissor keeps a part that sticks out of the global cell (4096 clamp) inside this cell, like the grid path's
+                    // cell; without that clamp every part lies inside its cell, so the whole page is one batch (pb != null)
+                    var cellRect = new Rectangle(cellX[i], cellY[i], cellW[i], cellH[i]);
+                    var scis = pb != null && !gClamped ? pageRect : cellRect;
                     for (int pi = 0; pi < partEnd; pi++)
                     {
                         if (parts[pi].Frame.Mask != null && maskTmpA != null)
                         {
+                            pb?.Flush();
                             pi = DrawMaskedRunCell(graphicsDevice, sb, atlas, parts, pi, partEnd, pages[p], maskTmpA, maskTmpB, gMinX, gMinY,
                                 new Rectangle(cellKX[i], cellKY[i], cellW[i], cellH[i]), cellX[i], cellY[i]) - 1;
                             continue;
@@ -2110,13 +2353,20 @@ public class SpriteSheet
                         Matrix m = frame.Rotated
                             ? new Matrix(-c, -d, 0, 0, a, b, 0, 0, 0, 0, 1, 0, c * frame.SourceRect.Width + adjustedTx, d * frame.SourceRect.Width + adjustedTy, 0, 1)
                             : new Matrix(a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, adjustedTx, adjustedTy, 0, 1);
-                        // scissor keeps a part that sticks out of the global cell (4096 clamp) inside this cell, like the grid path's cell
-                        sb.Begin(SpriteSortMode.Deferred, CompositeBlendFor(frame.ElemBlend), null, null, _cullNoneScissor, null, m);
-                        graphicsDevice.ScissorRectangle = new Rectangle(cellX[i], cellY[i], cellW[i], cellH[i]);
-                        sb.Draw(atlas, Vector2.Zero, frame.SourceRect, new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)));
+                        bool usePm = pm != null && pm.Covers(frame);
+                        var blend = (usePm || frame.Bake != null) ? PremulRegion.Blend(frame.ElemBlend) : CompositeBlendFor(frame.ElemBlend);
+                        Texture2D dtex; Rectangle dsrc; Color dcol;
+                        if (frame.Bake != null) { if (frame.Bake.Tex == null) continue; dtex = frame.Bake.Tex; dsrc = frame.SourceRect; dcol = PremulRegion.Tint(frame.ElemAlpha); }
+                        else if (usePm) { dtex = pm.Tex; dsrc = pm.Src(frame.SourceRect); dcol = PremulRegion.Tint(frame.ElemAlpha); }
+                        else { dtex = atlas; dsrc = frame.SourceRect; dcol = new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)); }
+                        if (pb != null) { pb.Add(dtex, blend, scis, ref m, dsrc, dcol); continue; }
+                        sb.Begin(SpriteSortMode.Deferred, blend, null, null, _cullNoneScissor, null, m);
+                        graphicsDevice.ScissorRectangle = cellRect;
+                        sb.Draw(dtex, Vector2.Zero, dsrc, dcol);
                         sb.End();
                     }
                 }
+                pb?.Flush();
             }
         }
         graphicsDevice.SetRenderTarget(null);
@@ -2153,9 +2403,9 @@ public class SpriteSheet
         List<List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)>> tickParts, int[] split,
         List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)> tight)
     {
-        TightComposites = false;
+        bool prevTight = TightComposites, prevScope = TightScope; TightComposites = false; TightScope = false;
         List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)> grid;
-        try { grid = PreRenderCompositeCore(gd, atlas, tickParts, split); } finally { TightComposites = true; }
+        try { grid = PreRenderCompositeCore(gd, atlas, tickParts, split); } finally { TightComposites = prevTight; TightScope = prevScope; }
         int bad = 0; long badPx = 0, n4 = 0; int maxD = 0;
         for (int t = 0; t < Math.Min(grid.Count, tight.Count); t++)
         {
@@ -2181,6 +2431,82 @@ public class SpriteSheet
         var seen = new HashSet<Texture2D>(); foreach (var g in grid) if (g.Tex != null && seen.Add(g.Tex)) g.Tex.Dispose();
     }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Texture2D, Dictionary<string, (Texture2D Tex, Rectangle Rect)>> _cellStore = new();
+    /// <summary>Batched composite part drawing (one draw call per run of parts with the same texture/blend/scissor
+    /// instead of one SpriteBatch Begin/End per part: the per-part flush was ~0.8 s of a song load on this GPU).
+    /// Vertices = SpriteBatch.Draw(tex, Vector2.Zero, src, col) transformed by the part matrix on the CPU, drawn with
+    /// SpriteEffect's projection, LinearClamp, no depth, CullNone+scissor - the same states SpriteBatch.Begin(..., m) set.
+    /// FNF_PARTBATCH=0 = old per-part path.</summary>
+    private sealed class PartBatch : IDisposable
+    {
+        public static readonly bool Enabled = Environment.GetEnvironmentVariable("FNF_PARTBATCH") != "0";
+        private const int MaxQuads = 4096;
+        private static short[] s_idx;
+        private readonly GraphicsDevice _gd; private readonly SpriteEffect _fx;
+        private readonly VertexPositionColorTexture[] _v = new VertexPositionColorTexture[MaxQuads * 4];
+        private int _n; private Texture2D _tex; private BlendState _blend; private Rectangle _scissor;
+        public static int DrawCalls, Quads;
+        public PartBatch(GraphicsDevice gd)
+        {
+            _gd = gd; _fx = new SpriteEffect(gd);
+            if (s_idx == null)
+            {
+                var idx = new short[MaxQuads * 6];
+                for (int q = 0; q < MaxQuads; q++)
+                {   // SpriteBatcher index order: TL TR BL / TR BR BL
+                    idx[q * 6] = (short)(q * 4); idx[q * 6 + 1] = (short)(q * 4 + 1); idx[q * 6 + 2] = (short)(q * 4 + 2);
+                    idx[q * 6 + 3] = (short)(q * 4 + 1); idx[q * 6 + 4] = (short)(q * 4 + 3); idx[q * 6 + 5] = (short)(q * 4 + 2);
+                }
+                s_idx = idx;
+            }
+        }
+        public void Add(Texture2D tex, BlendState blend, Rectangle scissor, ref Matrix m, Rectangle src, Color col)
+        {
+            if (_n > 0 && (!ReferenceEquals(tex, _tex) || !ReferenceEquals(blend, _blend) || scissor != _scissor || _n >= MaxQuads)) Flush();
+            _tex = tex; _blend = blend; _scissor = scissor;
+            float tw = 1f / tex.Width, th = 1f / tex.Height;  // Texture2D.TexelWidth/Height
+            float u0 = src.X * tw, v0 = src.Y * th, u1 = (src.X + src.Width) * tw, v1 = (src.Y + src.Height) * th;
+            float w = src.Width, h = src.Height;
+            int o = _n * 4;
+            _v[o] = new VertexPositionColorTexture(Xf(0f, 0f, ref m), col, new Vector2(u0, v0));
+            _v[o + 1] = new VertexPositionColorTexture(Xf(w, 0f, ref m), col, new Vector2(u1, v0));
+            _v[o + 2] = new VertexPositionColorTexture(Xf(0f, h, ref m), col, new Vector2(u0, v1));
+            _v[o + 3] = new VertexPositionColorTexture(Xf(w, h, ref m), col, new Vector2(u1, v1));
+            _n++;
+        }
+        private static Vector3 Xf(float x, float y, ref Matrix m)
+            => new Vector3(x * m.M11 + y * m.M21 + m.M41, x * m.M12 + y * m.M22 + m.M42, 0f);
+        public void Flush()
+        {
+            if (_n == 0) return;
+            _gd.BlendState = _blend;
+            _gd.DepthStencilState = DepthStencilState.None;
+            _gd.RasterizerState = _cullNoneScissor;
+            _gd.SamplerStates[0] = SamplerState.LinearClamp;
+            _gd.ScissorRectangle = _scissor;
+            _fx.TransformMatrix = null;
+            _fx.CurrentTechnique.Passes[0].Apply();
+            _gd.Textures[0] = _tex;
+            _gd.DrawUserIndexedPrimitives(PrimitiveType.TriangleList, _v, 0, _n * 4, s_idx, 0, _n * 2);
+            DrawCalls++; Quads += _n;
+            _n = 0;
+        }
+        public void Dispose() { Flush(); _fx.Dispose(); }
+        private static PartBatch s_shared;
+        /// <summary>One instance per device (creating its SpriteEffect per composite label cost 7-36 ms each).</summary>
+        public static PartBatch Shared(GraphicsDevice gd)
+        {
+            if (s_shared == null || s_shared._gd != gd || s_shared._fx.IsDisposed) s_shared = new PartBatch(gd);
+            return s_shared;
+        }
+    }
+    private static SpriteBatch s_sharedBatch;
+    /// <summary>Composite pre-render SpriteBatch reused across labels (a new SpriteBatch = a new SpriteEffect, 30-40 ms
+    /// per label on this GPU). Always used with balanced Begin/End on the main thread.</summary>
+    private static SpriteBatch SharedBatch(GraphicsDevice gd)
+    {
+        if (s_sharedBatch == null || s_sharedBatch.GraphicsDevice != gd || s_sharedBatch.IsDisposed) s_sharedBatch = new SpriteBatch(gd);
+        return s_sharedBatch;
+    }
     private static readonly RasterizerState _cullNoneScissor = new RasterizerState { CullMode = CullMode.None, ScissorTestEnable = true };
 
     /// <summary>DrawMaskedRun for a tight cell: tmp targets stay global-cell sized; only the cell's region is composited.</summary>
@@ -2275,6 +2601,7 @@ public class SpriteSheet
         GraphicsDevice graphicsDevice, Texture2D atlas,
         List<List<(SpriteFrame Frame, float A, float B, float C, float D, float TX, float TY)>> tickParts, int[] split)
     {
+        AtlasFilters.EnsureBaked(graphicsDevice, atlas, tickParts);
         var result = new List<(Texture2D Tex, Rectangle Rect, Vector2 Origin)>();
         static (float, float, float, float) Ext(SpriteFrame frame, float a, float b, float c, float d, float tx, float ty)
         {
@@ -2315,7 +2642,7 @@ public class SpriteSheet
             rt = new RenderTarget2D(graphicsDevice, usedW, usedH);
             graphicsDevice.SetRenderTarget(rt);
             graphicsDevice.Clear(Color.Transparent);
-            using var sb = new SpriteBatch(graphicsDevice);
+            var sb = SharedBatch(graphicsDevice);
             for (int t = 0; t < tickParts.Count; t++)
             {
                 var cl = cells[t];
@@ -2328,8 +2655,9 @@ public class SpriteSheet
                     Matrix m = frame.Rotated
                         ? new Matrix(-c, -d, 0, 0, a, b, 0, 0, 0, 0, 1, 0, c * frame.SourceRect.Width + atx, d * frame.SourceRect.Width + aty, 0, 1)
                         : new Matrix(a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, atx, aty, 0, 1);
-                    sb.Begin(SpriteSortMode.Deferred, CompositeBlendFor(frame.ElemBlend), rasterizerState: RasterizerState.CullNone, transformMatrix: m);
-                    sb.Draw(atlas, Vector2.Zero, frame.SourceRect, new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)));
+                    sb.Begin(SpriteSortMode.Deferred, frame.Bake != null ? PremulRegion.Blend(frame.ElemBlend) : CompositeBlendFor(frame.ElemBlend), rasterizerState: RasterizerState.CullNone, transformMatrix: m);
+                    if (frame.Bake != null) { if (frame.Bake.Tex != null) sb.Draw(frame.Bake.Tex, Vector2.Zero, frame.SourceRect, PremulRegion.Tint(frame.ElemAlpha)); }
+                    else sb.Draw(atlas, Vector2.Zero, frame.SourceRect, new Color(1f, 1f, 1f, Math.Min(1f, frame.ElemAlpha)));
                     sb.End();
                 }
             }
@@ -2353,7 +2681,7 @@ public class SpriteSheet
         int count = PendingComposites.Count;
         foreach (var (name, tickParts) in PendingComposites)
         {
-            var compositeFrames = PreRenderComposite(graphicsDevice, Texture, tickParts);
+            HashCtx = DebugPath + "|" + name; var compositeFrames = PreRenderComposite(graphicsDevice, Texture, tickParts);
             if (compositeFrames.Count > 0)
             {
                 CompositeAnimations[name] = compositeFrames;
@@ -2396,7 +2724,7 @@ public class SpriteSheet
         {
             string animName = kvp.Key;
             var tickParts = kvp.Value;
-            var compositeFrames = PreRenderComposite(graphicsDevice, Texture, tickParts);
+            HashCtx = DebugPath + "|" + animName; var compositeFrames = PreRenderComposite(graphicsDevice, Texture, tickParts);
             if (compositeFrames.Count > 0)
             {
                 CompositeAnimations[animName] = compositeFrames;
@@ -2438,7 +2766,7 @@ public class SpriteSheet
         // and then set to null. We need to restore the caller's RT (e.g. FNFGame._renderTarget).
         var prevTargets = graphicsDevice.GetRenderTargets();
         var prevRT = prevTargets.Length > 0 ? prevTargets[0].RenderTarget as RenderTarget2D : null;
-        var compositeFrames = PreRenderComposite(graphicsDevice, Texture, jit.TickParts);
+        HashCtx = DebugPath + "|" + animName; var compositeFrames = PreRenderComposite(graphicsDevice, Texture, jit.TickParts);
         // Restore previous render target
         graphicsDevice.SetRenderTarget(prevRT);
         if (compositeFrames.Count > 0)
@@ -2645,7 +2973,7 @@ public class SpriteSheet
     private static void LoadFromXml(SpriteSheet sheet, string xmlPath)
     {
         XDocument xml;
-        try { xml = XDocument.Load(xmlPath); }
+        try { xml = XDocument.Load(global::FNF_MonoGame.Engine.FsCI.Fix(xmlPath)); }   // Fix: custom files (ADD ON TOP) replace the xml too
         catch (System.Xml.XmlException)
         {
             // haxe Xml accepts raw '&' / '<' in attribute values (Psych alphabet.xml "& bold", "< normal"): escape names
@@ -2896,6 +3224,7 @@ public class SpriteSheet
         CompositeAnimations.Clear(); CompositeAbove.Clear();
         CompositeLogicalSizes.Clear();
         CompositeBaseOrigin = null;
+        try { AtlasFilters.DisposeBakes(RawCompositeData.Values.SelectMany(x => x)); foreach (var j in JITComposites.Values) AtlasFilters.DisposeBakes(j?.TickParts); } catch { }
         RawCompositeData.Clear();
         JITComposites.Clear();
         Animations.Clear();
@@ -3276,7 +3605,7 @@ public class AnimatedSprite
                 zero.Y = vector4.Y + (float)num3 - (vector3.Y + (float)item5);
             }
             Vector2 position = Position + zero - vector - vector2;
-            if (SpriteSheet.TightComposites && !UseTimelineAnchoring)
+            if ((SpriteSheet.TightComposites || SpriteSheet.TightUsed) && !UseTimelineAnchoring)
             {
                 // trimmed cell: place it where it sat inside the untrimmed cell (rotation about the cell top-left)
                 var tro = CompositeCells.TrimOffset(tuple, Effects) * Scale;
@@ -3359,6 +3688,7 @@ public class AnimatedSprite
                 }
                 foreach (var (frame, num7, num8, num9, num10, num11, num12) in list)
                 {
+                    if (frame.Bake != null && frame.Bake.Tex == null) continue; // filtered clip not baked (no composite pass)
                     DrawTransformedPart(spriteBatch, frame.Texture ?? Sheet.Texture, frame, num7 * x, num8 * y, num9 * x, num10 * y, num11 * x + num5, num12 * y + num6);
                 }
                 return;

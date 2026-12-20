@@ -23,6 +23,20 @@ public partial class PlayScene
     /// Shared sprite pool for Lua and HScript mods (Psych Engine game.modchartSprites).
     /// </summary>
     public Dictionary<string, object> ModchartSprites { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Psych 0.7 / Psych Online `game.modchartSprites.get(tag)` (removed in 1.0, where it is an uncaught HScript
+    /// error that crashes native 1.0.4 on VS Impostor 2025 sussus-moogus); the port keeps the 0.7 map so the mod runs.</summary>
+    public HxTagMap modchartSprites => _modchartSpritesMap ??= new HxTagMap(ModchartSprites);
+    private HxTagMap _modchartSpritesMap;
+    public sealed class HxTagMap
+    {
+        private readonly Dictionary<string, object> _d;
+        public HxTagMap(Dictionary<string, object> d) { _d = d; }
+        public object get(string k) => k != null && _d.TryGetValue(k, out var v) ? v : null;
+        public bool exists(string k) => k != null && _d.ContainsKey(k);
+        public void set(string k, object v) { if (k != null) _d[k] = v; }
+        public bool remove(string k) => k != null && _d.Remove(k);
+        public System.Collections.IEnumerable keys() => _d.Keys;
+    }
 
     /// <summary>
     /// Load every Psych Engine Lua script the original PlayState would run.
@@ -47,6 +61,8 @@ public partial class PlayScene
         // noteType and set noAnimation/etc. before the notes spawn (NoteField copies at spawn).
         ApplyPsychNoteTypeDefaults();
         PsychCamera.ResetAll(); ResetHxFlixel();
+        PsychCamera.GameNoTarget = false; PsychCamera.GameTargetObj = null; // FlxG.camera.target = camFollow (PlayState.create)
+        PsychCamera.SnapGameToTarget = () => { _camWorldX = _camTargetWorldX; _camWorldY = _camTargetWorldY; };
         if (_conductor != null) { _conductor.CatchUpSkipped = PsychNotes; _conductor.DeferEvents = PsychNotes && Environment.GetEnvironmentVariable("FNF_PSYCH_NODEFER") != "1"; }
         UnspawnNotes = PsychNotes ? PsychBuildUnspawnNotes() : _chart?.Notes != null
             ? _chart.Notes.Select(n => new FNF_MonoGame.Engine.PsychEngine.Note(n)).ToList()

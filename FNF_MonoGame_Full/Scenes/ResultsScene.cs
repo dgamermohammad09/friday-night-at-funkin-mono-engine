@@ -164,6 +164,9 @@ public partial class ResultsScene : Scene
         public float Fps = 24f;
         public readonly Dictionary<string, (int start, int len)> Labels = new(StringComparer.Ordinal);
         private readonly Dictionary<string, (float scale, float offset)> _scaleEls;
+        private readonly Dictionary<string, List<(SpriteFrame, float, float, float, float, float, float)>> _mcLocal = new(StringComparer.Ordinal);
+        private readonly List<(SpriteFrame, float, float, float, float, float, float)> _bakes = new();
+        public void DisposeBakes() { AtlasFilters.DisposeBakes(new[] { _bakes }); _bakes.Clear(); }
 
         private static readonly BlendState ScreenBlend = new()
         {
@@ -206,6 +209,16 @@ public partial class ResultsScene : Scene
 
             _ticks = new List<Part>[n];
             for (int t = 0; t < n; t++) _ticks[t] = Flatten(main, syms, sheet, t, true);
+            // bake the filtered MovieClip bitmaps now (render-target switches; constructed on the main thread)
+            var bakes = _bakes;
+            var seen = new HashSet<SpriteFrame>();
+            foreach (var tk in _ticks) foreach (var p in tk) if (p.F.Bake != null && seen.Add(p.F)) bakes.Add((p.F, 1f, 0f, 0f, 1f, 0f, 0f));
+            if (bakes.Count > 0 && _tex != null)
+            {
+                try { AtlasFilters.EnsureBaked(_tex.GraphicsDevice, _tex, new List<List<(SpriteFrame, float, float, float, float, float, float)>> { bakes }); }
+                catch (Exception ex) { Console.WriteLine($"[RESULTS] filter bake failed: {ex.Message}"); }
+                if (Environment.GetEnvironmentVariable("FNF_RESLOG") != null) Console.WriteLine($"[RESULTS] {animationJsonPath}: {bakes.Count} filtered MovieClip bakes");
+            }
         }
 
         private static int Duration(JToken tl)
@@ -234,10 +247,11 @@ public partial class ResultsScene : Scene
         private List<Part> Flatten(JToken main, Dictionary<string, JToken> syms, SpriteSheet sheet, int tick, bool scaled)
         {
             var outp = new List<Part>();
-            Walk(main, tick, Matrix.Identity, Vector4.One, 10, null);
+            Walk(main, tick, Matrix.Identity, Vector4.One, 10, null, outp, false);
             return outp;
 
-            void Walk(JToken tl, int t, Matrix parent, Vector4 mul, int blend, string symName)
+            // raw: parts for AtlasFilters (rotation left to SpriteFrame.Rotated, like SpriteSheet part tuples)
+            void Walk(JToken tl, int t, Matrix parent, Vector4 mul, int blend, string symName, List<Part> dst, bool raw)
             {
                 var layers = (JArray)tl["L"];
                 for (int li = layers.Count - 1; li >= 0; li--)
@@ -258,8 +272,8 @@ public partial class ResultsScene : Scene
                             if (!sheet.Frames.TryGetValue((string)asi["N"], out var f)) continue;
                             local = ReadMx(asi);
                             if (scaleThis) { local.M11 += se.s; local.M22 += se.s; local.M41 -= se.o; }
-                            if (f.Rotated) local = new Matrix(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, f.SourceRect.Width, 0, 1) * local;
-                            outp.Add(new Part { F = f, M = local * parent, Mul = mul, Blend = blend });
+                            if (f.Rotated && !raw) local = new Matrix(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, f.SourceRect.Width, 0, 1) * local;
+                            dst.Add(new Part { F = f, M = local * parent, Mul = mul, Blend = blend });
                         }
                         else if (e["SI"] is JToken si && syms.TryGetValue((string)si["SN"], out var sym))
                         {
@@ -280,7 +294,30 @@ public partial class ResultsScene : Scene
                             int nb = b == 10 ? blend : b;
                             local = ReadMx(si);
                             if (scaleThis) { local.M11 += se.s; local.M22 += se.s; local.M41 -= se.o; }
-                            Walk(stl, ft, local * parent, m2, nb, (string)si["SN"]);
+                            // MovieClip filters (BlurFilter / AdjustColorFilter): flixel-animate bakes the clip frame into
+                            // one filtered bitmap (MovieClipInstance._bakeFilters) - same AtlasFilters bake as SpriteSheet.
+                            if ((st == "MC" || st == "movieclip") && si["F"] is JObject fo && fo.Count > 0 && !AtlasFilters.Disabled)
+                            {
+                                string lk = (string)si["SN"] + "#" + ft + (scaled ? "s" : "");
+                                if (!_mcLocal.TryGetValue(lk, out var loc))
+                                {
+                                    var tmp = new List<Part>();
+                                    Walk(stl, ft, Matrix.Identity, Vector4.One, 10, (string)si["SN"], tmp, true);
+                                    loc = tmp.ConvertAll(p => (p.F.WithFx(p.Mul.W, p.Blend), p.M.M11, p.M.M12, p.M.M21, p.M.M22, p.M.M41, p.M.M42));
+                                    _mcLocal[lk] = loc;
+                                }
+                                var baked = AtlasFilters.InstanceParts(si, loc);
+                                if (!ReferenceEquals(baked, loc))
+                                {
+                                    foreach (var (bf, ba, bb, bc, bd, btx, bty) in baked)
+                                    {
+                                        var bm = new Matrix(ba, bb, 0, 0, bc, bd, 0, 0, 0, 0, 1, 0, btx, bty, 0, 1);
+                                        dst.Add(new Part { F = bf, M = bm * local * parent, Mul = m2, Blend = nb });
+                                    }
+                                    continue;
+                                }
+                            }
+                            Walk(stl, ft, local * parent, m2, nb, (string)si["SN"], dst, raw);
                         }
                     }
                 }
@@ -307,8 +344,10 @@ public partial class ResultsScene : Scene
                 // premultiplied texture (OpenFL bitmaps are premultiplied; avoids dark fringes on filtered edges)
                 BlendState bs = p.Blend == 0 ? AddPremul : p.Blend == 12 ? ScreenBlend : BlendState.AlphaBlend;
                 Color tint = new Color(Math.Min(1f, p.Mul.X) * a, Math.Min(1f, p.Mul.Y) * a, Math.Min(1f, p.Mul.Z) * a, a);
+                Texture2D tx = p.F.Bake != null ? p.F.Bake.Tex : premul(p.F.Texture ?? _tex);   // baked filter bitmaps are premultiplied
+                if (tx == null) continue;
                 sb.Begin(SpriteSortMode.Immediate, bs, SamplerState.LinearClamp, null, RasterizerState.CullNone, null, p.M * place);
-                sb.Draw(premul(p.F.Texture ?? _tex), Vector2.Zero, p.F.SourceRect, tint);
+                sb.Draw(tx, Vector2.Zero, p.F.SourceRect, tint);
                 sb.End();
             }
         }
@@ -628,6 +667,7 @@ public partial class ResultsScene : Scene
 
     private static string StripLibrary(string p) { int i = p.IndexOf(':'); return i >= 0 ? p.Substring(i + 1) : p; }
 
+    private readonly List<AtlasAnim> _atlasAnims = new();
     private AtlasAnim LoadAtlas(string path, Dictionary<string, (float, float)> scaleEls)
     {
         try
@@ -638,7 +678,32 @@ public partial class ResultsScene : Scene
             if (!global::FNF_MonoGame.Engine.FsCI.FileExists(json)) return null;
             var sheet = SpriteSheet.Load(Game, path);
             if (sheet?.Texture == null) return null;
-            return new AtlasAnim(sheet, json, scaleEls);
+            var aa = new AtlasAnim(sheet, json, scaleEls);
+            _atlasAnims.Add(aa);
+#if !XBOX_UWP
+            // dev FNF_RESDUMP="<dir>|<path substring>|f1,f2,.." : 1:1 render of timeline frames (premultiplied), named like
+            // FNF_COMPDUMP cells: comp_res_<frame>_<ox>_<oy>.png with pixel = timeline point + (ox, oy)
+            if (Environment.GetEnvironmentVariable("FNF_RESDUMP")?.Split('|') is { Length: 3 } rd && path.Contains(rd[1]))
+            {
+                try
+                {
+                    var gd = Game.GraphicsDevice; var prev = gd.GetRenderTargets();
+                    foreach (var fs in rd[2].Split(','))
+                    {
+                        if (!int.TryParse(fs, out int fr)) continue;
+                        using var rt = new RenderTarget2D(gd, Math.Max(1, aa.FrameW), Math.Max(1, aa.FrameH));
+                        gd.SetRenderTarget(rt); gd.Clear(Color.Transparent);
+                        using (var sb = new SpriteBatch(gd)) aa.Draw(sb, fr, Vector2.Zero, 1f, Premul);
+                        gd.SetRenderTargets(prev);
+                        using var f = File.Create(Path.Combine(rd[0], $"comp_res_{fr}_{-aa.BoundsMin.X:0.###}_{-aa.BoundsMin.Y:0.###}.png"));
+                        rt.SaveAsPng(f, rt.Width, rt.Height);
+                    }
+                    Console.WriteLine($"[RESDUMP] {path} bounds=({aa.BoundsMin.X},{aa.BoundsMin.Y},{aa.FrameW},{aa.FrameH}) frames={aa.FrameCount}");
+                }
+                catch (Exception ex) { Console.WriteLine($"[RESDUMP] failed: {ex.Message}"); }
+            }
+#endif
+            return aa;
         }
         catch (Exception ex) { Console.WriteLine($"[RESULTS] atlas {path}: {ex.Message}"); return null; }
     }
@@ -1017,6 +1082,8 @@ public partial class ResultsScene : Scene
         _bgTex?.Dispose(); _bgFlashTex?.Dispose(); _topBarTex?.Dispose();
         foreach (var w in _whiteTex.Values) w.Dispose();
         foreach (var w in _premulTex.Values) w.Dispose();
+        foreach (var aa in _atlasAnims) aa.DisposeBakes();   // filtered MovieClip bitmaps
+        _atlasAnims.Clear();
     }
 
     // ===================================================================== draw

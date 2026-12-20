@@ -309,7 +309,7 @@ public partial class PlayScene
             if (c.Started && !pending && c.Anim != 2)
             {
                 // Hold finished: player -> playEnd(); opponent / dropped -> kill.
-                if (player && !_vsHoldDropped[lane]) { c.Anim = 2; c.T = 0; continue; }
+                if (player && !_botplay && !_vsHoldDropped[lane]) { c.Anim = 2; c.T = 0; continue; } // Strumline isPlayer = !isBotPlayMode
                 c.On = false; _vsHoldDropped[lane] = false; continue;
             }
             if (pending) { c.Started = true; _vsHoldDropped[lane] = false; }
@@ -461,9 +461,9 @@ public partial class PlayScene
         if (PsoDrawPsychLine(sb, player, notes)) return;   // Psych Online: this side's player note skin / arrow colours (PlayScene.PsoPlayers.cs)
         float lineX = VsLineX(player), lineY = VsLineY();
         for (int i = 0; i < 4; i++) VsDrawStrum(sb, i, player);
-        if (_countdownActive) { VsDrawCoversAndSplashes(sb, player); return; }
+        // (notes are drawn during the countdown too: Conductor songPosition is negative there)
 
-        double posMs = _conductor.SongPosition * 1000.0;
+        double posMs = _countdownActive ? DevCountdownSongMs : _conductor.SongPosition * 1000.0;
         float speed = _chart.Speed;
         float dirSign = _downscroll ? 1f : -1f;
         // holds
@@ -613,14 +613,17 @@ public partial class PlayScene
         _vsLastTickSongPos = sp;
         // fadeInArrows runs from PlayState.create (real time; FlxG.elapsed is capped at 0.1 s per frame).
         double now = _vsIntroClock.Elapsed.TotalSeconds; if (!_vsIntroClock.IsRunning) { _vsIntroClock.Start(); now = 0; }
-        _vsIntroT += (float)Math.Min(0.1, Math.Max(0.0, now - _vsIntroLast)); _vsIntroLast = now;
+        _vsIntroLast = now; // _vsIntroT advances in PlayScene.Update (same clock as the countdown)
         if (VsHudTrace && sp > 8f && sp < 14f) Console.WriteLine($"[VSHUD] t={sp * 1000:F0} hud={1f + _hudZoomAdd:F5}");
         VsTickStrums(dt); VsTickCovers(dt); VsTickSplashes(dt);
         // Strumline.renderDistanceMs = FlxG.height / PIXELS_PER_MS / (scrollSpeed < 1 ? scrollSpeed : 1): notes are built
         // (and drawn) once their time is within that distance - slow scroll speeds see further ahead, no pop-in.
         float spd = _chart.Speed > 0 ? _chart.Speed : 1f;
         _noteField.RenderAheadSec = FNFGame.SCREEN_HEIGHT / VS_PIXELS_PER_MS / (spd < 1f ? spd : 1f) / 1000.0;
-        var notes = _noteField.GetVisibleNotes(_conductor.SongPosition);
+        // Countdown: the original Conductor runs from -5 beats and the strumlines already scroll the first notes in.
+        double visPos = _countdownActive ? DevCountdownSongMs / 1000.0 : _conductor.SongPosition;
+        if (_countdownActive) _noteField.SpawnAhead(visPos);
+        var notes = _noteField.GetVisibleNotes(visPos);
         if (!_middlescroll) VsDrawLine(sb, false, notes);
         VsDrawLine(sb, true, notes);
         if (VsLog && !_vsLogged) { _vsLogged = true; VsLogLayout(); }

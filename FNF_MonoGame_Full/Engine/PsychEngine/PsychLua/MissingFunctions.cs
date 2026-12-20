@@ -110,7 +110,21 @@ public static class MissingFunctions
             if (game.ResolvePsychObject(tag) is not PlayScene.StaticStageProp p || string.IsNullOrEmpty(image)) return;
             string path = game.AssetManager?.ResolvePath($"images/{image}.png");
             if (path == null) { Console.WriteLine($"[FUNKIN-LUA] loadGraphic: image not found: {image}"); return; }
-            try { p.Texture = Texture2D.FromFile(FNFGame.Instance.GraphicsDevice, global::FNF_MonoGame.Engine.FsCI.Fix(path)); p.Sheet = null; p.SourceRect = null; p.Animations = null; p.CurrentAnimation = null; p.PsychHitW = p.PsychHitH = null; }
+            try
+            {
+                p.Texture = LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(path)); p.Sheet = null; p.SourceRect = null; p.Animations = null; p.CurrentAnimation = null; p.PsychHitW = p.PsychHitH = null;
+                p.PsychOriginX = p.PsychOriginY = null; p.PsychGridFrames = null;
+                // FunkinLua loadGraphic(obj, image, gridX, gridY): spr.loadGraphic(image, animated = gridX != 0 || gridY != 0, gridX, gridY)
+                // -> FlxTileFrames (row-major cells; 0 = whole width/height); the sprite shows frame 0 until an animation plays.
+                if (gw != 0 || gh != 0)
+                {
+                    int fw = gw > 0 ? gw : p.Texture.Width, fh = gh > 0 ? gh : p.Texture.Height;
+                    var cells = new List<Rectangle>();
+                    for (int cy = 0; cy + fh <= p.Texture.Height; cy += fh)
+                        for (int cx = 0; cx + fw <= p.Texture.Width; cx += fw) cells.Add(new Rectangle(cx, cy, fw, fh));
+                    if (cells.Count > 0) { p.PsychGridFrames = cells; p.SourceRect = cells[0]; }
+                }
+            }
             catch (Exception ex) { Console.WriteLine($"[FUNKIN-LUA] loadGraphic failed: {ex.Message}"); }
         }));
         Action<string, string> loadFrames = (tag, image) =>
@@ -226,7 +240,7 @@ public static class MissingFunctions
     {
         switch (game.ResolvePsychObject(tag))
         {
-            case Character c: return new Rectangle((int)c.X, (int)c.Y, (int)(c.Width * c.Scale), (int)(c.Height * c.Scale));
+            case Character c: { var hb = c.PsychHitbox() ?? new Vector2(c.Width * c.Scale, c.Height * c.Scale); return new Rectangle((int)c.X, (int)c.Y, (int)hb.X, (int)hb.Y); } // Width is already scaled on Psych stages
             case PlayScene.StaticStageProp p: var (w, h) = PlayScene.PsychPropSize(p); return new Rectangle((int)p.X, (int)p.Y, (int)w, (int)h);
             case PsychHudObject o: return new Rectangle((int)o.x, (int)o.y, (int)o.width, (int)o.height);
         }

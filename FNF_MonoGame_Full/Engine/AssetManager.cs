@@ -13,6 +13,53 @@ public class AssetManager : IDisposable
 {
     private readonly Game _game;
     private readonly Dictionary<string, Texture2D> _textures = new();
+    internal static AssetManager Instance;
+    // LoadTexture cache generations: a fresh song load starts a generation (PlayScene phase 0); base-game stage textures
+    // (game/stages/...) nobody requested in the current one are released when the song is ready (PurgeStaleStageTextures).
+    // They used to stay cached for the whole session: +45 MB per distinct song (272 MB after 6 songs through Freeplay).
+    public static int Generation;
+    private readonly Dictionary<string, int> _texGen = new();
+    /// <summary>Dispose game/stages/* textures not requested since the current song load began. Returns bytes freed.</summary>
+    public long PurgeStaleStageTextures()
+    {
+        if (Environment.GetEnvironmentVariable("FNF_STAGEPURGE") == "0") return 0;
+        long b = 0; List<string> drop = null;
+        foreach (var kv in _textures)
+        {
+            if (!kv.Key.StartsWith("game/stages/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (_texGen.TryGetValue(kv.Key, out int g) && g >= Generation) continue;
+            (drop ??= new List<string>()).Add(kv.Key);
+        }
+        if (drop == null) return 0;
+        foreach (var k in drop)
+        {
+            var t = _textures[k]; _textures.Remove(k); _texGen.Remove(k);
+            if (t != null && !t.IsDisposed && t != Pixel) { b += (long)t.Width * t.Height * 4; t.Dispose(); }
+        }
+        Console.WriteLine($"[ASSETS] released {drop.Count} stale stage textures ({b / (1024 * 1024)} MB)");
+        return b;
+    }
+    /// <summary>[MEM] line: LoadTexture cache size (textures stay cached for the whole session).</summary>
+    public static string CacheStats
+    {
+        get
+        {
+            var a = Instance; if (a == null) return "-";
+            long b = 0; int n = 0;
+            foreach (var t in a._textures.Values) if (t != null && !t.IsDisposed) { n++; b += (long)t.Width * t.Height * 4; }
+            return $"{n} tex {b / (1024 * 1024)}MB snd {a._sounds.Count}";
+        }
+    }
+    public static string CacheDump(int max = 15)
+    {
+        var a = Instance; if (a == null) return "";
+        var l = new List<KeyValuePair<string, Texture2D>>(a._textures);
+        l.RemoveAll(kv => kv.Value == null || kv.Value.IsDisposed);
+        l.Sort((x, y) => ((long)y.Value.Width * y.Value.Height).CompareTo((long)x.Value.Width * x.Value.Height));
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < l.Count && i < max; i++) sb.Append($"  [ATEX] {(long)l[i].Value.Width * l[i].Value.Height * 4 / 1048576,4}MB {l[i].Value.Width}x{l[i].Value.Height} {l[i].Key}\n");
+        return sb.ToString();
+    }
     private readonly Dictionary<string, SoundEffect> _sounds = new();
     private readonly string _contentPath;
     
@@ -138,12 +185,24 @@ public class AssetManager : IDisposable
     /// abort a whole song load. Logs the inner error, collects garbage and tries again (3 attempts).</summary>
     public static Texture2D TextureFromFile(GraphicsDevice gd, string path)
     {
+        // decoded ahead on a worker thread (song load prefetch, Engine/TexturePrefetch.cs)?
+        if (TexturePrefetch.TryTake(path, out var pre)) return pre;
+        if (TexturePrefetch.Log && TexturePrefetch.InScope) Console.WriteLine($"[PREFETCH] miss {path}");
+        var __fl = FrameLog.Begin();
+        var __t = TextureFromFileCore(gd, path);
+        if (FrameLog.Enabled) FrameLog.Event("tex " + System.IO.Path.GetFileName(path), FrameLog.Since(__fl));
+        return __t;
+    }
+
+    /// <summary>The decode itself (any thread).</summary>
+    internal static Texture2D TextureFromFileCore(GraphicsDevice gd, string path)
+    {
         for (int attempt = 1; ; attempt++)
         {
             try
             {
                 using var stream = global::FNF_MonoGame.Engine.FsCI.OpenRead(path);
-                { var __fl = FrameLog.Begin(); var __t = Texture2D.FromStream(gd, stream); if (FrameLog.Enabled) FrameLog.Event("tex " + System.IO.Path.GetFileName(path), FrameLog.Since(__fl)); return __t; }
+                return Texture2D.FromStream(gd, stream);
             }
             catch (Exception ex) when (attempt < 3)
             {
@@ -156,6 +215,7 @@ public class AssetManager : IDisposable
 
     public AssetManager(Game game)
     {
+        Instance = this;
         _game = game;
         _contentPath = ContentRoot;
         
@@ -269,6 +329,37 @@ public class AssetManager : IDisposable
     // Negative cache: paths confirmed not to exist (avoids repeated File.Exists calls)
     private readonly HashSet<string> _missingPaths = new(StringComparer.OrdinalIgnoreCase);
     
+    private readonly Dictionary<string, string> _rootModName = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Psych Paths.modFolders / Mods.directoriesWithFile: during a Psych mod song only the current mod, the
+    /// runsGlobally mods and mods/ itself supply files. Other enabled mods' folders (added as extra roots for menus or
+    /// earlier songs) are skipped: Tabi used VS Impostor's characters/bf.json (position 0,400 instead of Psych's 0,350).</summary>
+    private bool IsForeignPsychModRoot(string root)
+    {
+        string cur = FNF_MonoGame.Engine.PsychEngine.PsychMods.CurrentModDirectory;
+        if (string.IsNullOrEmpty(cur)) return false;
+        if (!_rootModName.TryGetValue(root, out string name))
+        {
+            name = "";
+            try
+            {
+                string modsBase = FNF_MonoGame.Engine.PsychEngine.PsychPaths.Mods();
+                if (!string.IsNullOrEmpty(modsBase))
+                {
+                    string r = Path.GetFullPath(root).TrimEnd('\\', '/');
+                    string parent = Path.GetDirectoryName(r);
+                    if (parent != null && parent.Equals(Path.GetFullPath(modsBase).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                        name = Path.GetFileName(r);
+                }
+            }
+            catch { name = ""; }
+            _rootModName[root] = name;
+        }
+        if (name.Length == 0 || name.Equals(cur, StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (var g in FNF_MonoGame.Engine.PsychEngine.PsychMods.GetGlobalMods())
+            if (string.Equals(g, name, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
     public string ResolvePath(string relativePath)
     {
         // V-Slice (Polymod) mods overlay the base assets: a mod file replaces the base file (VSliceMods.cs).
@@ -340,6 +431,7 @@ public class AssetManager : IDisposable
         // 3. Search extra roots with path mapping
         foreach (var root in _extraRoots)
         {
+            if (IsForeignPsychModRoot(root)) continue;
             // Direct path under root
             string direct = Path.Combine(root, relativePath);
             if (global::FNF_MonoGame.Engine.FsCI.FileExists(direct)) return direct;
@@ -399,6 +491,7 @@ public class AssetManager : IDisposable
         // 3. Search extra roots
         foreach (var root in _extraRoots)
         {
+            if (IsForeignPsychModRoot(root)) continue;
             string direct = Path.Combine(root, relativePath);
             if (global::FNF_MonoGame.Engine.FsCI.DirectoryExists(direct)) return direct;
             
@@ -523,6 +616,8 @@ public class AssetManager : IDisposable
     {
         // Load fonts (required for all text rendering)
         LoadFont("fonts/vcr.ttf");
+        // engine-only build before the game files are installed (GAME FILES screen): bundled OFL font instead of VCR
+        if (!global::FNF_MonoGame.Engine.FsCI.FileExists(Path.Combine(_contentPath, "fonts/vcr.ttf"))) LoadFont("fonts/ui/Inconsolata-Bold.ttf");
         // 5by7 is the bitmap-ish font the original FNF uses for freeplay CapsuleText.
         LoadNamedFont("5by7", "fonts/5by7_b.ttf");
         LoadNamedFont("5by7", "fonts/5by7.ttf");
@@ -610,8 +705,40 @@ public class AssetManager : IDisposable
     }
     
     internal static readonly bool AssetLog = Environment.GetEnvironmentVariable("FNF_ASSETLOG") == "1";
+    /// <summary>Song load prefetch: decode this LoadTexture path on a worker thread (no-op when already cached).</summary>
+    public bool PrefetchTexture(string path)
+    {
+        if (!TexturePrefetch.Enabled || string.IsNullOrEmpty(path) || _textures.ContainsKey(path)) return false;
+        string fullPath = ResolvePath(path);
+        if (fullPath == null && !path.EndsWith(".png")) fullPath = ResolvePath(path + ".png");
+        if (fullPath == null) return false;
+        TexturePrefetch.Request(_game.GraphicsDevice, fullPath);
+        return true;
+    }
+
+    /// <summary>Song load prefetch for SpriteSheet.Load(basePath): the same file LoadCore would open
+    /// (spritemap folder -> spritemap1.png, else basePath.png). False when nothing matches.</summary>
+    public bool PrefetchSheet(string basePath)
+    {
+        if (!TexturePrefetch.Enabled || string.IsNullOrEmpty(basePath)) return false;
+        if (_textures.ContainsKey(basePath + ".png")) return false; // LoadTexture cache already has it
+        string png = null;
+        string dir = ResolveDirectory(basePath);
+        if (dir != null)
+        {
+            string sp = Path.Combine(dir, "spritemap1.png");
+            if (global::FNF_MonoGame.Engine.FsCI.FileExists(sp) && global::FNF_MonoGame.Engine.FsCI.FileExists(Path.Combine(dir, "spritemap1.json"))) png = sp;
+        }
+        png ??= ResolvePath(basePath + ".png");
+        if (png == null) return false;
+        TexturePrefetch.Predict(png);
+        if (!SpriteSheetTextureCache.Contains(png)) TexturePrefetch.Request(_game.GraphicsDevice, png);
+        return true;
+    }
+
     public Texture2D LoadTexture(string path)
     {
+        _texGen[path] = Generation;
         if (_textures.TryGetValue(path, out var cached))
             return cached;
         

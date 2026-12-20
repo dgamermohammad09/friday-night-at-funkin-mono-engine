@@ -33,6 +33,14 @@ public static class LuaTweenManager
         }
     }
 
+    /// <summary>PlayState.openSubState (paused): every running FlxTimer/FlxTween goes inactive; closeSubState re-activates them.
+    /// Timers/tweens started while the substate is open keep running (flixel's global managers update every frame).</summary>
+    public static void SetAllPaused(bool paused)
+    {
+        foreach (var t in _timers.Values) if (!t.IsFinished) t.Paused = paused;
+        foreach (var t in _tweens.Values) if (!t.IsFinished) t.Paused = paused;
+    }
+
     /// <summary>LuaUtils.formatVariable: trim, ' ' -> '_', drop '.'.</summary>
     public static string FormatVariable(string tag) => (tag ?? "").Trim().Replace(' ', '_').Replace(".", "");
     private static string TweenKey(string tag) => tag.StartsWith("tween_") ? tag : "tween_" + FormatVariable(tag);
@@ -271,9 +279,11 @@ public class LuaTween
     public Action<double> Setter; public double SetterFrom, SetterTo;
     private double _sss; private int _executions; private bool _running;
 
+    public bool Paused;   // PlayState.openSubState while paused: twn.active = false
+
     public void Update(float deltaTime)
     {
-        if (IsFinished || Cancelled) return;
+        if (IsFinished || Cancelled || Paused) return;
         _sss += deltaTime;
         double delay = _executions > 0 ? LoopDelay : StartDelay;
         if (_sss < delay) return;
@@ -336,10 +346,11 @@ public class LuaTimer
     public int CompletedLoops { get; set; }
     public bool IsFinished { get; set; }
     public bool Cancelled;
+    public bool Paused;   // PlayState.openSubState while paused: tmr.active = false
 
     public void Update(float deltaTime)
     {
-        if (IsFinished || Cancelled) return;
+        if (IsFinished || Cancelled || Paused) return;
         Elapsed += deltaTime;
         bool looped = false;
         while (Elapsed >= Interval && !IsFinished)

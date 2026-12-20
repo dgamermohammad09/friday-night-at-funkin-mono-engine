@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using FNF_MonoGame.Engine.Colyseus;
+using FNF_MonoGame.Engine.PsychEngine;
 
 namespace FNF_MonoGame.Engine;
 
@@ -168,6 +169,159 @@ public static partial class PsychOnline
     }
 
     public static void SetGameplaySetting(string key, object value) => Send("setGameplaySetting", new List<object> { key, value });
+
+    // ------------------------------------------------------------------ Game Modifiers (GameplayChangersSubstate.hx, connected list)
+    /// <summary>One GameplayChangersSubstate option: name, gameplaySettings key, type (bool/float/string), limits, display format.</summary>
+    public sealed class GameplayOpt
+    {
+        public string Name, Key, Type, Desc, Format = "%v"; public object Default; public string[] Options;
+        public double Min, Max, Step = 1; public int Decimals = 1; public bool Editable = true;
+    }
+
+    /// <summary>ClientPrefs.gameplaySettings defaults (PSO 0.14.9 backend/ClientPrefs.hx).</summary>
+    public static readonly string[] ManiaOptions = { "(Chart)", "1k", "2k", "3k", "4k", "5k", "6k", "7k", "8k", "9k", "10k", "12k", "20k", "21k", "25k", "26k", "36k", "50k", "55k", "61k" };
+
+    /// <summary>getOptions() while connected (Instakill / Practice / Play as Opponent are offline-only there).</summary>
+    public static List<GameplayOpt> GameplayOptions
+    {
+        get
+        {
+            bool constant = (GameplayValue(new GameplayOpt { Key = "scrolltype", Type = "string", Default = "multiplicative" }) as string) == "constant";
+            return new List<GameplayOpt>
+            {
+                new() { Name = "Mania", Key = "mania", Type = "string", Default = "(Chart)", Options = ManiaOptions, Editable = false,
+                        Desc = "Key count for the room's chart. This engine plays the chart's own 4 keys only, so it follows the room's value." },
+                new() { Name = "Scroll Type", Key = "scrolltype", Type = "string", Default = "multiplicative", Options = new[] { "multiplicative", "constant" },
+                        Desc = "Multiplicative: chart speed x Scroll Speed.  Constant: Scroll Speed replaces the chart speed." },
+                new() { Name = "Scroll Speed", Key = "scrollspeed", Type = "float", Default = 1.0, Min = 0.35, Max = constant ? 6 : 3, Step = 0.05, Decimals = 2, Format = constant ? "%v" : "%vX",
+                        Desc = "Note scroll speed (your own setting)." },
+                new() { Name = "Scroll Speed By Mania", Key = "scrollspeedbymania", Type = "bool", Default = false, Desc = "Keep a separate scroll speed / type for every key count (this engine plays 4-key charts: the 4k values)." },
+                new() { Name = "Playback Rate", Key = "songspeed", Type = "float", Default = 1.0, Min = 0.5, Max = 3.0, Step = 0.05, Decimals = 2, Format = "%vX",
+                        Desc = "Song speed for everyone in the room (only the host / players with permission can change it)." },
+                new() { Name = "HP Gain Multiplier", Key = "healthgain", Type = "float", Default = 1.0, Min = 0, Max = 5, Step = 0.1, Decimals = 1, Format = "%vX", Desc = "Health gained when hitting notes." },
+                new() { Name = "HP Loss Multiplier", Key = "healthloss", Type = "float", Default = 1.0, Min = 0.5, Max = 5, Step = 0.1, Decimals = 1, Format = "%vX", Desc = "Health lost when missing notes." },
+                new() { Name = "Botplay", Key = "botplay", Type = "bool", Default = false, Desc = "The game plays for you." },
+                new() { Name = "No Hurt Notes", Key = "nobadnotes", Type = "bool", Default = false, Desc = "Removes the notes that hurt you." },
+                new() { Name = "No Modchart", Key = "nomodchart", Type = "bool", Default = false, Desc = "Your strums ignore the song's modchart scripts (they stay in place and visible)." },
+            };
+        }
+    }
+
+    /// <summary>GameplayOption.variable: scrollspeed / scrolltype get a _<mania> suffix when Scroll Speed By Mania is on.</summary>
+    private static string GameplayVar(GameplayOpt o)
+    {
+        if ((o.Key == "scrollspeed" || o.Key == "scrolltype") && ClientPrefs.Data.ScrollSpeedByMania)
+        {
+            string m = ClientPrefs.Data.Mania ?? "(Chart)";
+            return o.Key + "_" + (System.Array.IndexOf(ManiaOptions, m) > 0 ? m : "4k");
+        }
+        return o.Key;
+    }
+
+    /// <summary>GameplayOption.getValue(): connected -> GameClient.getGameplaySetting (room value for songspeed / mania, else local prefs).</summary>
+    public static object GameplayValue(GameplayOpt o)
+    {
+        ClientPrefs.EnsureLoaded();
+        string key = GameplayVar(o);
+        if (Connected && (key == "songspeed" || key == "mania"))
+        {
+            var gs = State?.Map("gameplaySettings");
+            if (gs != null && gs.Items.TryGetValue(key, out var rv) && rv != null)
+            {
+                string s = rv.ToString();
+                if (o.Type == "float" && double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f)) return Math.Round(f, o.Decimals);
+                if (o.Type == "bool") return s == "true";
+                return s;
+            }
+            if (key == "songspeed") return 1.0;
+        }
+        var p = ClientPrefs.Data;
+        object v = key switch
+        {
+            "scrollspeed" => (double)p.ScrollSpeed, "scrolltype" => p.ScrollType, "songspeed" => (double)p.SongSpeed,
+            "healthgain" => (double)p.HealthGain, "healthloss" => (double)p.HealthLoss, "botplay" => p.Botplay,
+            "nobadnotes" => p.NoBadNotes, "nomodchart" => p.NoModchart, "mania" => p.Mania, "scrollspeedbymania" => p.ScrollSpeedByMania,
+            _ => p.GameplayExtra != null && p.GameplayExtra.TryGetValue(key, out var ex) ? ex : null,
+        };
+        if (v is string es && o.Type == "float") v = double.TryParse(es, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var ef) ? ef : null;
+        if (v is string bs && o.Type == "bool") v = bs == "true";
+        return v ?? o.Default;
+    }
+
+    public static string GameplayText(GameplayOpt o)
+    {
+        var v = GameplayValue(o);
+        if (o.Key == "mania" && v is string ms && ms == "(Chart)") return "(Chart - 4k)";
+        string s = v is double d ? Math.Round(d, o.Decimals).ToString(System.Globalization.CultureInfo.InvariantCulture) : v?.ToString() ?? "";
+        return o.Format.Replace("%v", s);
+    }
+
+    /// <summary>GameplayOption.setValue(): send setGameplaySetting [variable, value] when connected, then store locally.</summary>
+    public static void SetGameplayOption(GameplayOpt o, object value)
+    {
+        ClientPrefs.EnsureLoaded();
+        string key = GameplayVar(o);
+        if (value is float fv) value = (double)fv;
+        if (value is double dv) value = Math.Round(dv, o.Decimals);
+        if (Connected) SetGameplaySetting(key, value);
+        Console.WriteLine($"[PSO] setGameplaySetting {key}={value}");
+        var p = ClientPrefs.Data;
+        switch (key)
+        {
+            case "scrollspeed": p.ScrollSpeed = Convert.ToSingle(value); break;
+            case "scrolltype": p.ScrollType = value as string ?? "multiplicative"; break;
+            case "songspeed": p.SongSpeed = Convert.ToSingle(value); break;
+            case "healthgain": p.HealthGain = Convert.ToSingle(value); break;
+            case "healthloss": p.HealthLoss = Convert.ToSingle(value); break;
+            case "botplay": p.Botplay = value is bool b1 && b1; break;
+            case "nobadnotes": p.NoBadNotes = value is bool b2 && b2; break;
+            case "nomodchart": p.NoModchart = value is bool b3 && b3; break;
+            case "mania": p.Mania = value as string ?? "(Chart)"; break;
+            case "scrollspeedbymania": p.ScrollSpeedByMania = value is bool b4 && b4; break;
+            default:
+                p.GameplayExtra ??= new Dictionary<string, string>();
+                p.GameplayExtra[key] = value is double ev ? ev.ToString(System.Globalization.CultureInfo.InvariantCulture) : value?.ToString() ?? "";
+                break;
+        }
+    }
+
+    /// <summary>Left/Right on a value option (GameplayChangersSubstate.update: float clamp + roundDecimal, string options wrap).</summary>
+    public static void StepGameplayOption(GameplayOpt o, int dir)
+    {
+        if (!o.Editable) return;
+        var v = GameplayValue(o);
+        if (o.Type == "string")
+        {
+            int n = Math.Max(0, System.Array.IndexOf(o.Options, v as string)) + dir;
+            if (n < 0) n = o.Options.Length - 1; else if (n >= o.Options.Length) n = 0;
+            SetGameplayOption(o, o.Options[n]);
+            if (o.Key == "scrolltype" && o.Options[n] != "constant")
+            {   // Scroll Type back to multiplicative: Scroll Speed max 3
+                var ss = GameplayOptions.First(x => x.Key == "scrollspeed");
+                if (GameplayValue(ss) is double sv && sv > 3) SetGameplayOption(ss, 3.0);
+            }
+            return;
+        }
+        double cur = v is double d ? d : Convert.ToDouble(o.Default);
+        double nv = Math.Clamp(cur + dir * o.Step, o.Min, o.Max);
+        SetGameplayOption(o, Math.Round(nv, o.Decimals));
+    }
+
+    /// <summary>ClientPrefs.data.gameplaySettings for the join options (GameClient.getOptions "gameplaySettings").</summary>
+    public static JObject GameplaySettingsJson()
+    {
+        ClientPrefs.EnsureLoaded();
+        var p = ClientPrefs.Data;
+        var o = new JObject
+        {
+            ["scrollspeed"] = (double)p.ScrollSpeed, ["scrolltype"] = p.ScrollType ?? "multiplicative", ["songspeed"] = (double)p.SongSpeed,
+            ["healthgain"] = (double)p.HealthGain, ["healthloss"] = (double)p.HealthLoss, ["instakill"] = p.Instakill, ["practice"] = p.Practice,
+            ["botplay"] = p.Botplay, ["opponentplay"] = p.OpponentPlay, ["nobadnotes"] = p.NoBadNotes, ["nomodchart"] = p.NoModchart,
+            ["mania"] = p.Mania ?? "(Chart)", ["scrollspeedbymania"] = p.ScrollSpeedByMania,
+        };
+        if (p.GameplayExtra != null) foreach (var kv in p.GameplayExtra) o[kv.Key] = kv.Value;
+        return o;
+    }
 
     // ------------------------------------------------------------------ win condition (ResultsState.hx 206-360)
     public static readonly string[] WinConditions = { "Accuracy", "Score", "Misses", "FP", "Max Combo" };

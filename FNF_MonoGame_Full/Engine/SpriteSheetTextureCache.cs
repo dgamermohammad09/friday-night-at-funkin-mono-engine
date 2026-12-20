@@ -64,6 +64,35 @@ public static class SpriteSheetTextureCache
         }
     }
 
+    /// <summary>Song load started from a menu: dispose the idle atlases (+ their composites) the song is not predicted to
+    /// use, so their GPU memory is released while the load screen is up. Trimming them only at MarkReady released ~1 GB of
+    /// Freeplay composites right before the first gameplay frames and the driver stalled Present 0.2-0.3 s on frame 3.
+    /// Returns the bytes dropped.</summary>
+    public static long DropIdleExcept(ICollection<string> keepFullPaths)
+    {
+        long dropped = 0;
+        lock (_lock)
+        {
+            var drop = new List<Entry>();
+            foreach (var e in _byPath.Values)
+            {
+                if (e.Refs != 0) continue;
+                string fp; try { fp = System.IO.Path.GetFullPath(e.Path); } catch { fp = e.Path; }
+                if (keepFullPaths != null && keepFullPaths.Contains(fp)) continue;
+                drop.Add(e);
+            }
+            foreach (var e in drop) { dropped += e.Bytes; DisposeEntry(e); }
+        }
+        return dropped;
+    }
+
+    /// <summary>True when a live cached copy of this atlas exists (prefetch skips it).</summary>
+    public static bool Contains(string path)
+    {
+        if (!Enabled || string.IsNullOrEmpty(path)) return false;
+        lock (_lock) return _byPath.TryGetValue(path, out var e) && !e.Tex.IsDisposed;
+    }
+
     /// <summary>Texture for an atlas PNG: cached copy when possible, else decoded from disk.</summary>
     public static Texture2D Acquire(GraphicsDevice gd, string path)
     {

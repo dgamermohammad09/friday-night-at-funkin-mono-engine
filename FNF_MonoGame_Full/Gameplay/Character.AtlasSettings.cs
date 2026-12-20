@@ -56,6 +56,8 @@ public partial class Character
     {
         var patch = GetAtlasJsonPatch();
         SpriteSheet.LazyCompositeKeep = LazyCompositeKeepSet();   // UWP low memory: unused timeline anims -> JIT (Character.Memory.cs)
+        bool prevSwf = SpriteSheet.SwfMode;
+        SpriteSheet.SwfMode = AtlasSwfMode();
         try
         {
             if (patch == null) return SpriteSheet.Load(game, path, preRenderComposites: true);
@@ -63,6 +65,10 @@ public partial class Character
             try { return SpriteSheet.Load(game, path, preRenderComposites: true); }
             finally { SpriteSheet.AnimationJsonPatch = null; }
         }
-        finally { SpriteSheet.LazyCompositeKeep = null; }
+        finally { SpriteSheet.LazyCompositeKeep = null; SpriteSheet.SwfMode = prevSwf; }
     }
+
+    /// <summary>AnimateAtlasCharacter.getAtlasSettings().swfMode (V-Slice character JSON; Psych/legacy characters keep the
+    /// FunkinSprite default false).</summary>
+    private bool AtlasSwfMode() => JsonData?.Version != null && JsonData.AtlasSwfMode;   // Version null = converted Psych data
 }

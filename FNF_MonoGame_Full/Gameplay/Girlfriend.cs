@@ -23,6 +23,7 @@ public class Girlfriend : Character
 
     public override Vector2 GetMidpoint()
     {
+        if (PsychHitbox() is Vector2 phb) return new Vector2(Position.X + phb.X / 2f, Position.Y + phb.Y / 2f); // Psych stage: flixel hitbox
         float halfW = GetIdleFrameWidth() * Scale / 2f;
         float halfH = GetIdleFrameHeight() * Scale / 2f;
         return new Vector2(Position.X + halfW, Position.Y + halfH);

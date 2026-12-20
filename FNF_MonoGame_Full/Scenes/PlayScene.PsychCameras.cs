@@ -23,7 +23,9 @@ public partial class PlayScene
     {
         PsychCamera.HudCam.Update(dt);
         PsychCamera.OtherCam.Update(dt);
-        if (!(_psychShakingGame)) PsychCamera.GameCam.Update(dt);
+        // always tick camGame: skipping it while shaking froze ShakeDuration (endless shake) and the flash/fade
+        // (WeekEnd 1 blazin: cameraFlash black 1.5 s + a punch shake left the stage black for the whole song)
+        PsychCamera.GameCam.Update(dt);
     }
     private bool _psychShakingGame => !_bzActive && PsychCamera.GameCam.ShakeDuration > 0f;
 

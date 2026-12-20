@@ -18,6 +18,7 @@ public partial class PlayScene
         public float Alpha = 1f;
         public float Direction = 90f; // Psych default scroll direction
         public bool Visible = true;
+        public string Texture;          // StrumNote.texture (set via setPropertyFromGroup; null = song/default skin)
     }
 
     public StrumMod[] StrumMods { get; } = CreateStrumMods();

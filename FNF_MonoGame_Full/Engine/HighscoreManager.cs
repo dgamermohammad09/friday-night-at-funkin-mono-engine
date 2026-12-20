@@ -54,6 +54,7 @@ public static class HighscoreManager
         public bool NoteSkinButtons { get; set; }       // gameplay: draw Xbox button icons instead of arrows (Options > Note Skin)
         public bool NoteSkinChosen { get; set; }        // the player picked Note Skin in Options; until then: Xbox = buttons, PC = arrows
         public int NoteSkinButtonStyle { get; set; } = 3; // controller note skin style 1..6 (ControllerNoteSkin; 3 = dark buttons)
+        public string NoteSkinButtonSet { get; set; } = ""; // controller note art: "xbox" / "ps" (picked in the Note Skin list); "" = follow the controller
         public string ControllerIconSet { get; set; } = "Auto"; // Options > Button Icons: Auto / Xbox / PlayStation (ControllerIcons)
         public bool FPSCounter { get; set; }
         public bool AutoPause { get; set; } = true;

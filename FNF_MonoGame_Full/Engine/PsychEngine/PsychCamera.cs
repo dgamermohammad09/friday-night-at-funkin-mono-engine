@@ -56,7 +56,7 @@ public partial class PsychCamera
         {
             c.X = c.Y = 0; c.Angle = 0; c.Alpha = 1f; c.Visible = true; c._zoom = 1f;
             c.FlashAlpha = 0; c.FadeAlpha = 0; c.FadeDuration = 0; c.Fading = false; c.ShakeDuration = 0; c.ShakeIntensity = 0;
-            c._fadeComplete = c._flashComplete = null;
+            c._fadeComplete = c._flashComplete = null; c.filters = null;
         }
     }
 
@@ -93,6 +93,22 @@ public partial class PsychCamera
     public void Shake(float intensity, float duration) { if (!ClientPrefs.Data.CamShakes) return; /* PSO Camera Shakes */ ShakeIntensity = intensity; ShakeDuration = duration; }
 
     public void Flash(Color color, float duration) => Flash(color, duration, null, false);
+    /// <summary>HScript FlxCamera.flash(Color = WHITE, Duration = 1, ?OnComplete, Force = false) with a FlxColor int (0xAARRGGBB).</summary>
+    // hscript-iris calls need an overload with the exact argument count (C# optional parameters are not filled in)
+    public void Flash() => Flash((object)null, 1, null, false);
+    public void Flash(object color) => Flash(color, 1, null, false);
+    public void Flash(object color, double duration) => Flash(color, duration, null, false);
+    public void Flash(object color, double duration, object onComplete) => Flash(color, duration, onComplete, false);
+    public void Flash(object color, double duration, object onComplete, bool forced)
+    {
+        Color c = Color.White;
+        if (color is Color cc) c = cc;
+        else if (color != null) { try { uint v = unchecked((uint)Convert.ToInt64(color)); c = new Color((byte)(v >> 16), (byte)(v >> 8), (byte)v, (byte)(v >> 24)); } catch { } }
+        Action cb = null;
+        if (onComplete is Action a) cb = a;
+        else if (onComplete is Delegate d) cb = () => { try { d.DynamicInvoke(d.Method.GetParameters().Length == 0 ? null : new object[d.Method.GetParameters().Length]); } catch { } };
+        Flash(c, (float)duration, cb, forced);
+    }
     public void Flash(Color color, float duration, bool forced) => Flash(color, duration, null, forced);
     public void Flash(Color color, float duration, Action onComplete, bool forced)
     {
@@ -111,4 +127,21 @@ public partial class PsychCamera
     public void StopFX() { FlashAlpha = 0; FadeAlpha = 0; Fading = false; ShakeDuration = 0; }
 
     public Vector2 GetPosition() => new(X, Y);
+
+    /// <summary>FlxCamera.target (camGame follows PlayState.camFollow). Setting it to null stops the follow lerp
+    /// (WeekEnd 1 Blazin: `FlxG.camera.target = null` so the camera never moves); setting any object restores it.</summary>
+    public object target
+    {
+        get => this == GameCam && !GameNoTarget ? (GameTargetObj ?? (object)"camFollow") : null;
+        set { if (this == GameCam) { GameNoTarget = value == null; GameTargetObj = value as FNF_MonoGame.Scenes.HxFlxObject; } }
+    }
+    public static bool GameNoTarget;
+    /// <summary>camGame.target = a script FlxObject (Smooth Camera scripts): the follow lerp aims at its midpoint, not camFollow.</summary>
+    public static FNF_MonoGame.Scenes.HxFlxObject GameTargetObj;
+    /// <summary>Set by PlayScene: FlxCamera.snapToTarget (scroll jumps to the follow point).</summary>
+    public static Action SnapGameToTarget;
+    public void snapToTarget() { if (this == GameCam) SnapGameToTarget?.Invoke(); }
+    public void follow(object target) { if (this == GameCam) { GameNoTarget = target == null; GameTargetObj = target as FNF_MonoGame.Scenes.HxFlxObject; } }
+    public void follow(object target, object style) => follow(target);
+    public void follow(object target, object style, double lerp) => follow(target);
 }

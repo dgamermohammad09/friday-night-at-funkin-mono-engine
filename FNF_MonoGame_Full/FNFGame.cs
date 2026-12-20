@@ -102,6 +102,7 @@ public class FNFGame : Game
         Graphics.SynchronizeWithVerticalRetrace = true;
         IsFixedTimeStep = true;
         TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 60.0); // 60 FPS
+        MaxElapsedTime = TimeSpan.FromSeconds(0.1); // flixel FlxG.maxElapsed: catch-up after a slow frame never exceeds 0.1 s
 #if ANDROID
         Graphics.IsFullScreen = true;
         Graphics.SupportedOrientations = DisplayOrientation.LandscapeLeft | DisplayOrientation.LandscapeRight;
@@ -244,6 +245,8 @@ public class FNFGame : Game
             Scenes.ChangeScene(sc == "mods" ? new Scenes.ModsScene() : sc == "skins" ? new Scenes.SkinsScene() : sc == "achievements" ? new Scenes.AchievementsScene()
                 : sc == "options" ? new Scenes.OptionsScene() : sc == "story" ? new Scenes.StoryModeScene() : sc == "credits" ? new Scenes.CreditsScene() : new Scenes.MainMenuScene());
         }
+        else if (Environment.GetEnvironmentVariable("FNF_START_SCENE") == "gamefiles")
+            Scenes.ChangeScene(new FNF_MonoGame.Scenes.GameFilesScene());   // dev hook: GAME FILES setup screen preview (FNF_GF_PAGE/FOCUS/VERSION)
         else if (Environment.GetEnvironmentVariable("FNF_START_SCENE") == "editors")
             Scenes.ChangeScene(new FNF_MonoGame.Scenes.Editors.EditorsHubScene()); // dev hook: FNF_EDITOR_OPEN=<card index>
         else if (Environment.GetEnvironmentVariable("FNF_START_SCENE") == "multiplayer")
@@ -262,7 +265,8 @@ public class FNFGame : Game
                     OldRank = Enum.TryParse<Scenes.ScoringRank>(p[2], true, out var o) ? o : null, NewRank = Enum.Parse<Scenes.ScoringRank>(p[3], true) })); }
             else Scenes.ChangeScene(new Scenes.FreeplayScene()); }
         else
-            Scenes.ChangeScene(FNF_MonoGame.Scenes.StartupNoticeScene.Gate(new Scenes.TitleScene()));   // startup NOTICE first (skipped in dev runs / after DON'T SHOW AGAIN)
+            Scenes.ChangeScene(Engine.GameFiles.NeedsSetup ? new FNF_MonoGame.Scenes.GameFilesScene()   // engine-only build: install the game files first (restarts when done)
+                : FNF_MonoGame.Scenes.StartupNoticeScene.Gate(new Scenes.TitleScene()));   // startup NOTICE first (skipped in dev runs / after DON'T SHOW AGAIN)
     }
     
     // ---- Focus loss (Preferences.autoPause) ----
@@ -363,14 +367,16 @@ public class FNFGame : Game
         Engine.DebugOverlay.Update();
 
         // Update current scene (each scene handles its own input)
+        Engine.SpriteSheet.TightScope = Scenes.CurrentScene is Scenes.PlayScene; // songs pack composites tightly (SpriteSheet.TightScope)
         { var __sw = System.Diagnostics.Stopwatch.StartNew(); Scenes.Update(gameTime); Engine.FrameLog.UpdMs += __sw.Elapsed.TotalMilliseconds;
           // Flixel caps FlxG.elapsed at maxElapsed (0.1 s): a load hitch must not be replayed as up to 0.5 s of
           // undrawn catch-up updates (MonoGame fixed-step), which skipped intro/confirm animation frames.
-          if (__sw.ElapsedMilliseconds > 100) ResetElapsedTime();
+          if (__sw.ElapsedMilliseconds > 100) SlowFrameReset();
           if (__sw.ElapsedMilliseconds > 100 && Environment.GetEnvironmentVariable("FNF_STALLLOG") == "1") Console.WriteLine($"[STALL] update {__sw.ElapsedMilliseconds} ms scene={Scenes.CurrentScene?.GetType().Name}"); }
 
         // Volume overlay (global +/- hotkeys)
         VolumeOverlay?.Update((float)gameTime.ElapsedGameTime.TotalSeconds, Input, Audio);
+        FNF_MonoGame.Scenes.DownloadToasts.Update((float)gameTime.ElapsedGameTime.TotalSeconds, Scenes.CurrentScene, Input, DownloadToastMouse());   // background mod downloads
         // dev clock keeps running after Freeplay closes (FNF_SHOTS_SCENETIME shots of the menu it returned to)
         if (FNF_MonoGame.Scenes.FreeplayScene.DevClockStarted && !(Scenes.CurrentScene is FNF_MonoGame.Scenes.FreeplayScene)) FNF_MonoGame.Scenes.FreeplayScene.DevSceneElapsed += (float)gameTime.ElapsedGameTime.TotalSeconds;
 
@@ -399,6 +405,9 @@ public class FNFGame : Game
     private void SaveDevScreenshotIfDue(RenderTarget2D shotTarget = null)
     {
         shotTarget ??= _renderTarget;
+        if (Engine.DevPhaseShots.Due(Scenes.CurrentScene) is string __ph) // FNF_PHASESHOTS (Engine/DevPhaseShots.cs)
+            try { string d = Environment.GetEnvironmentVariable("FNF_SHOT_DIR") ?? AppContext.BaseDirectory; System.IO.Directory.CreateDirectory(d);
+                  using var pf = System.IO.File.Create(System.IO.Path.Combine(d, __ph + ".png")); shotTarget.SaveAsPng(pf, shotTarget.Width, shotTarget.Height); } catch (Exception ex) { Console.WriteLine($"[PHASESHOT] {ex.Message}"); } if (Engine.DevPhaseShots.AllDone && Environment.GetEnvironmentVariable("FNF_PHASE_EXIT") == "1") { Exit(); return; }
         if (_devShotTimes == null)
         {
             var spec = Environment.GetEnvironmentVariable("FNF_SHOTS");
@@ -436,6 +445,8 @@ public class FNFGame : Game
             now = (Scenes.CurrentScene as Scenes.PlayScene)?.DevDialogueElapsed ?? -1; // seconds since Psych startDialogue
         if (Environment.GetEnvironmentVariable("FNF_SHOTS_SPKTIME") == "1")
             now = (Scenes.CurrentScene as Scenes.PlayScene)?.DevSpkElapsed ?? -1; // seconds since the spooky Erect lightning strike
+        if (Environment.GetEnvironmentVariable("FNF_SHOTS_RETRYTIME") == "1") // s since the retried song started (game over -> confirm)
+            now = (Scenes.CurrentScene as Scenes.PlayScene)?.DevRetryFadeElapsed ?? -1;
         if (Environment.GetEnvironmentVariable("FNF_SHOTS_DEATHTIME") == "1")
             now = (Scenes.CurrentScene as Scenes.PlayScene)?.DevDeathElapsed ?? -1;
         // FNF_RESULTS_SHOT_AT=<s>: one 'results.png' shot <s> seconds into the Results screen; FNF_RESULTS_EXIT=1 quits after it (bug-hunt runs)
@@ -471,19 +482,44 @@ public class FNFGame : Game
         catch (Exception ex) { Console.WriteLine($"[DEVSHOT] {ex.Message}"); }
         _devShotIndex++;
         ResetElapsedTime(); // the PNG save stalls ~0.3 s: do not let the fixed-step loop catch up (keeps shot times exact)
-        if (_devShotIndex >= _devShotTimes.Length && Environment.GetEnvironmentVariable("FNF_SHOT_EXIT") == "1") Exit();
+        if (_devShotIndex >= _devShotTimes.Length && Environment.GetEnvironmentVariable("FNF_SHOT_EXIT") == "1") { Console.WriteLine($"[EXIT] requested after the last shot wall={_devShotClock.Elapsed.TotalSeconds:F3}"); Exit(); }
     }
 
+    // ---- Slow frames (flixel FlxG.maxElapsed = 0.1 s, variable timestep in V-Slice InitState) ----
+    // A single slow Update/Draw (port-only JIT composite / load hitch) is dropped (ResetElapsedTime, the original has no
+    // such hitch). But when frames stay slow (machine under load: every frame >100 ms), flixel still advances 0.1 s per
+    // frame; resetting every frame advanced only 1/60 s, so the countdown / intro timers ran up to 40x slower than real
+    // time (2hot gate runs: song 9 s not reached within 200 s). From the 3rd consecutive slow frame the fixed-step loop
+    // catches up again, capped at MaxElapsedTime = 0.1 s (= maxElapsed). Song loading (PlayScene load phases) keeps the
+    // one-phase-per-frame reset. FNF_SLOWRESET=old = previous behaviour (always reset); FNF_DEV_DRAWSLEEP=<ms> (dev) slows every draw.
+    private int _slowStreak; private bool _slowThisFrame;
+    private static readonly bool _slowResetOld = Environment.GetEnvironmentVariable("FNF_SLOWRESET") == "old";
+    private static readonly int _devDrawSleepMs = int.TryParse(Environment.GetEnvironmentVariable("FNF_DEV_DRAWSLEEP"), out var __dds) ? __dds : 0;
+    private void SlowFrameReset()
+    {
+        _slowThisFrame = true;
+        bool loading = (Scenes?.CurrentScene as Scenes.PlayScene)?.IsPlayLoading == true;
+        if (_slowResetOld || loading || _slowStreak < 2) ResetElapsedTime();
+    }
+    private void EndFrameSlowTracking() { _slowStreak = _slowThisFrame ? _slowStreak + 1 : 0; _slowThisFrame = false; }
+
     private double _lastUpdMs, _lastDrawMs, _lastEndDrawMs;
-    protected override void EndDraw() { var sw = System.Diagnostics.Stopwatch.StartNew(); base.EndDraw(); _lastEndDrawMs = sw.Elapsed.TotalMilliseconds; if (Engine.FrameLog.Enabled) Engine.FrameLog.FrameDone(_lastEndDrawMs, (Scenes.CurrentScene as FNF_MonoGame.Scenes.PlayScene)?.SongPositionSeconds ?? -1); }
+    private Vector2 DownloadToastMouse()
+    {
+        var d = GetScaledDestination(); var m = Input.RawMousePosition;
+        if (d.Width <= 0 || !d.Contains(m)) return new Vector2(-1, -1);
+        return new Vector2((m.X - d.X) * 1280f / d.Width, (m.Y - d.Y) * 720f / d.Height);
+    }
+    protected override void EndDraw() { var sw = System.Diagnostics.Stopwatch.StartNew(); base.EndDraw(); EndFrameSlowTracking(); _lastEndDrawMs = sw.Elapsed.TotalMilliseconds; if (Engine.FrameLog.Enabled) Engine.FrameLog.FrameDone(_lastEndDrawMs, (Scenes.CurrentScene as FNF_MonoGame.Scenes.PlayScene)?.SongPositionSeconds ?? -1); }
     protected override void Draw(GameTime gameTime)
     {
         // Render all scene content to the fixed-resolution render target (or the native-size one, see PickSceneTarget)
         var sceneTarget = PickSceneTarget(GetScaledDestination());
         var uiMatrix = Matrix.CreateScale(sceneTarget.Width / (float)SCREEN_WIDTH);
         GraphicsDevice.SetRenderTarget(sceneTarget);
-        GraphicsDevice.Clear(Color.Black);
-        { var __sw = System.Diagnostics.Stopwatch.StartNew(); Scenes.Draw(SpriteBatch); _lastDrawMs = __sw.Elapsed.TotalMilliseconds; Engine.FrameLog.DrawMs = _lastDrawMs; if (__sw.ElapsedMilliseconds > 100 && Environment.GetEnvironmentVariable("FNF_STALLLOG") == "1") Console.WriteLine($"[STALL] draw {__sw.ElapsedMilliseconds} ms scene={Scenes.CurrentScene?.GetType().Name}"); }
+        if (Scenes.CurrentScene?.KeepPreviousFrame != true) GraphicsDevice.Clear(Color.Black); // PreserveContents target: previous frame kept
+        Engine.SpriteSheet.TightScope = Scenes.CurrentScene is Scenes.PlayScene;
+        { var __sw = System.Diagnostics.Stopwatch.StartNew(); Scenes.Draw(SpriteBatch); _lastDrawMs = __sw.Elapsed.TotalMilliseconds; Engine.FrameLog.DrawMs = _lastDrawMs; if (_devDrawSleepMs > 0) System.Threading.Thread.Sleep(_devDrawSleepMs); if (__sw.ElapsedMilliseconds > 100) SlowFrameReset(); /* flixel maxElapsed: a slow first draw (JIT composites) must not be replayed as catch-up updates either */ if (__sw.ElapsedMilliseconds > 100 && Environment.GetEnvironmentVariable("FNF_STALLLOG") == "1") Console.WriteLine($"[STALL] draw {__sw.ElapsedMilliseconds} ms scene={Scenes.CurrentScene?.GetType().Name}"); }
 
         // Volume overlay HUD (drawn within render target so it scales with the game)
         if (VolumeOverlay != null)
@@ -502,6 +538,7 @@ public class FNFGame : Game
             SpriteBatch.End();
         }
 
+        FNF_MonoGame.Scenes.DownloadToasts.Draw(SpriteBatch, Scenes.CurrentScene);   // background mod download cards (every scene)
         Engine.FpsCounter.Draw(SpriteBatch, uiMatrix);   // Options > FPS Counter (top-left, V-Slice debug display style)
 #if ANDROID || TOUCH_TEST
         FNF_MonoGame.Mobile.TouchControls.Draw(SpriteBatch);   // Android-only touch UI (hitbox lanes / menu pad)
@@ -629,16 +666,19 @@ public class FNFGame : Game
 
     protected override void UnloadContent()
     {
-        Scenes.CurrentScene?.Unload();
+        var xsw = System.Diagnostics.Stopwatch.StartNew(); // [EXIT] timings (shutdown used to take 90+ s under CPU load)
+        void X(string what) => Console.WriteLine($"[EXIT] {what} t={xsw.Elapsed.TotalMilliseconds:F0} ms wall={_devShotClock.Elapsed.TotalSeconds:F3}");
+        X("unload start");
+        Scenes.CurrentScene?.Unload(); X("scene unloaded");
         _renderTarget?.Dispose();
         _renderTarget = null;
         _nativeTarget?.Dispose();
         _nativeTarget = null;
         AlphabetFont.DisposeAll();
-        Assets?.Dispose();
-        Audio?.Dispose();
+        Assets?.Dispose(); X("assets disposed");
+        Audio?.Dispose(); X("audio disposed");
         Discord?.Dispose();
-        base.UnloadContent();
+        base.UnloadContent(); X("unload done");
     }
 
 }

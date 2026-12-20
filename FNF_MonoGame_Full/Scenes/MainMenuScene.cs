@@ -286,7 +286,7 @@ public class MainMenuScene : Scene
         };
     }
 
-    private static void OpenUrl(string url)
+    internal static void OpenUrl(string url)
     {
         if (DevNoMouse) { Console.WriteLine("[MENU] openURL (dev run, not opened) " + url); return; }
 #if XBOX_UWP
@@ -322,6 +322,9 @@ public class MainMenuScene : Scene
     private const string DiscordUrl = "https://discord.gg/JBMPPHTVjK", DonateUrl = "https://buymeacoffee.com/dgamermohammad";
     private static readonly Color DiscordBlurple = new(0x58, 0x65, 0xF2), CoffeeYellow = new(0xFF, 0xDD, 0x00);
     private const float SocialR = 38f, SocialY = 600f;
+    // Buy Me a Coffee removed (user: Patreon will replace it later) -> only the Discord button. To add Patreon: set
+    // SocialCount = 2, point DonateUrl at Patreon and swap bmc_logo/CoffeeYellow for the Patreon logo/colour.
+    private const int SocialCount = 1;
     private static float SocialX(int i) => 69f + i * 104f;
     private int _socialHover = -1, _socialPressed = -1;
     private float _socialPressTime = 10f;
@@ -332,13 +335,13 @@ public class MainMenuScene : Scene
     {
         _socialPressTime += dt;
         _socialHover = -1;
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < SocialCount; i++)
             if (mp.X >= 0 && Vector2.Distance(mp, new Vector2(SocialX(i), SocialY)) <= SocialR + 4f) _socialHover = i;
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < SocialCount; i++)
             _socialScale[i] = FunkUI.Approach(_socialScale[i], _socialHover == i ? 1.12f : 1f, 18f, dt);
         int hit = -1;
         if (Input.IsGamePadPressed(Buttons.LeftShoulder) || Input.IsPressed(Keys.Q)) hit = 0;
-        else if (Input.IsGamePadPressed(Buttons.RightShoulder) || Input.IsPressed(Keys.E)) hit = 1;
+        else if (SocialCount > 1 && (Input.IsGamePadPressed(Buttons.RightShoulder) || Input.IsPressed(Keys.E))) hit = 1;
         else if (_socialHover >= 0 && Input.MouseLeftPressed) hit = _socialHover;
         if (hit < 0) return false;
         _socialPressed = hit; _socialPressTime = 0f;
@@ -354,7 +357,7 @@ public class MainMenuScene : Scene
         float ia = Intro(0.3f);
         if (ia <= 0f) return;
         bool pad = ButtonPrompts.UseController(Input);
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < SocialCount; i++)
         {
             float cx = SocialX(i), cy = SocialY + (1f - FunkUI.EaseOutBack(ia, 1.6f)) * 160f;
             float s = _socialScale[i] * (1f + 0.03f * FunkUI.Bop);

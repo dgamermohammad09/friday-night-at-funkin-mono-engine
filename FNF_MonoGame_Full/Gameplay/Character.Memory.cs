@@ -68,7 +68,25 @@ public partial class Character
         Environment.GetEnvironmentVariable("FNF_GO_FREE") == "1";
 #endif
 
-    public long ReleaseCompositeTextures() => _sprite?.Sheet?.DisposeCompositeTextures() ?? 0;
+    public long ReleaseCompositeTextures() { _compositesReleased = true; return _sprite?.Sheet?.DisposeCompositeTextures() ?? 0; }
+    private bool _compositesReleased;
+
+    /// <summary>Retry pool bucket (character slot + id), set by PlayScene before LoadSprites.</summary>
+    public string PoolBucket;
+    /// <summary>Game over retry in place (PlayState.resetSong keeps its characters): hand this character's loaded sheets
+    /// to SpriteSheet's retry pool so the restarted scene reuses them; this character no longer owns them.</summary>
+    public int DonateSheetsToRetryPool()
+    {
+        if (PoolBucket == null || _compositesReleased) return 0;
+        int n = 0;
+        var seen = new System.Collections.Generic.HashSet<FNF_MonoGame.Engine.SpriteSheet>();
+        if (_sprite?.Sheet != null && seen.Add(_sprite.Sheet) && FNF_MonoGame.Engine.SpriteSheet.PoolDonate(PoolBucket, _sprite.Sheet)) n++;
+        else if (_sprite?.Sheet != null) return 0;   // primary sheet not poolable: keep the normal dispose path
+        foreach (var s in _extraSheets)
+            if (s != null && seen.Add(s)) { if (FNF_MonoGame.Engine.SpriteSheet.PoolDonate(PoolBucket, s)) n++; else s.Dispose(); }
+        _sprite = null; _extraSheets.Clear();
+        return n;
+    }
 
     /// <summary>Game over: load + merge the death-only atlases skipped at character load.</summary>
     public void LoadDeferredDeathAtlases()

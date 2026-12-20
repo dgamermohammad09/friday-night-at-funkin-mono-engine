@@ -30,7 +30,18 @@ public partial class PlayScene
         }
         catch (Exception e) { Console.WriteLine($"[PRELOAD] icons: {e.Message}"); }
         try { UpdateSpeakerShoot(0f, preloadOnly: true); } catch (Exception e) { Console.WriteLine($"[PRELOAD] speaker: {e.Message}"); }
-        try { GpuWarmup(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] gpu warmup: {e.Message}"); }
+        try { PreloadLuaAnimatedImages(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] lua images: {e.Message}"); }
+        // V-Slice strumline art: built here (not by the first Draw), so it is decoded/warmed before the first frame
+        try { _ = VsStrumActive; } catch (Exception e) { Console.WriteLine($"[PRELOAD] strumline: {e.Message}"); }
+        // phillyStreets.hxc buildStage(): the scrolling sky was decoded on the first gameplay update (0.15-0.3 s hitch)
+        try { Preload2hotCans(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] 2hot cans: {e.Message}"); }
+        if (!_psInit) try { PhillyStreetsInit(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] philly streets: {e.Message}"); }
+        // drop the previous scene's idle atlases/composites now (MarkReady used to): ~1 GB released after Freeplay made the
+        // driver stall Present 0.2-0.3 s on the third gameplay frame; the warm-up readback below flushes the release here
+        // the previous songs' stage textures this song did not request (LoadTexture cache, game/stages/*)
+        if (_retry == null) try { Assets.PurgeStaleStageTextures(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] stage purge: {e.Message}"); }
+        try { FNF_MonoGame.Engine.SpriteSheetTextureCache.TrimToBudget(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] trim: {e.Message}"); }
+        if (_retry == null) try { GpuWarmup(); } catch (Exception e) { Console.WriteLine($"[PRELOAD] gpu warmup: {e.Message}"); }
         Console.WriteLine($"[PRELOAD] done in {sw.ElapsedMilliseconds} ms"); FNF_MonoGame.Engine.SceneManager.MarkReady("song assets");
     }
 
@@ -68,5 +79,101 @@ public partial class PlayScene
         var px = new Microsoft.Xna.Framework.Color[16]; rt.GetData(px);
         gd.SetRenderTargets(prev);
         Console.WriteLine($"[PRELOAD] gpu warmup: {texs.Count} textures {bytes / 1048576} MB in {sw.ElapsedMilliseconds} ms");
+    }
+
+    /// <summary>
+    /// Golden Apple applecore: the stage script's first makeAnimatedLuaSprite('minion..', 'bg/main/applecore/minion')
+    /// runs on the section hit right after the 'phace2'/Light event and decoded a 3316x3263 PNG mid-song (145-400 ms
+    /// freeze; the Light flash tween then jumped). Lime decodes it in a frame natively. Decode the literal image paths
+    /// of every running Lua script's makeAnimatedLuaSprite calls now (the texture cache makes the later call cheap).
+    /// </summary>
+    private void PreloadLuaAnimatedImages()
+    {
+        if (!PsychNotes || Environment.GetEnvironmentVariable("FNF_LUAPRELOAD") == "0") return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rx = new System.Text.RegularExpressions.Regex(@"makeAnimatedLuaSprite\s*\(\s*[^,()]+,\s*(['""])([^'""]+)\1"); // tag may be an expression ('minion'..minions)
+        foreach (var s in FNF_MonoGame.Engine.PsychEngine.FunkinLua.RunningScripts.ToArray())
+        {
+            string path = s?.ScriptName;
+            if (string.IsNullOrEmpty(path) || !global::FNF_MonoGame.Engine.FsCI.FileExists(path)) continue;
+            foreach (System.Text.RegularExpressions.Match m in rx.Matches(global::FNF_MonoGame.Engine.FsCI.ReadAllText(path)))
+            {
+                string img = m.Groups[2].Value;
+                if (!seen.Add(img)) continue;
+                // released at once: the texture stays resident in SpriteSheetTextureCache (LRU) for the script's own Load
+                var sh = FNF_MonoGame.Engine.SpriteSheet.Load(Game, "images/" + img) ?? FNF_MonoGame.Engine.SpriteSheet.Load(Game, "images/psych/" + img);
+                sh?.Dispose();
+            }
+        }
+        Console.WriteLine($"[PRELOAD] lua animated images: {seen.Count} in {sw.ElapsedMilliseconds} ms");
+        PreloadLuaStaticImages();
+    }
+
+    /// <summary>
+    /// Literal makeLuaSprite / loadGraphic / precacheImage images of every running Lua script: decoded once into the
+    /// song's LuaImageCache (Psych keeps a Paths.image graphic per file; the port decoded per call, so sprites made
+    /// mid-song - Golden Apple bambi_rip/bandu_rip at the 'expungecomer' timer, ShowImage events - froze the song).
+    /// Also the characters of literal triggerEvent('Change Character', who, name) calls (runtime events Psych loads on
+    /// the call; built here so the swap costs nothing mid-song). FNF_LUAPRELOAD=0 disables.
+    /// </summary>
+    private void PreloadLuaStaticImages()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var seen = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rxImg = new System.Text.RegularExpressions.Regex(@"\b(?:makeLuaSprite|loadGraphic)\s*\(\s*[^,()]+,\s*(['""])([^'""]+)\1|\bprecacheImage\s*\(\s*(['""])([^'""]+)\3");
+        var rxChar = new System.Text.RegularExpressions.Regex(@"triggerEvent\s*\(\s*(['""])Change Character\1\s*,\s*(['""])([^'""]*)\2\s*,\s*(['""])([^'""]+)\4", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        int chars = 0;
+        foreach (var s in FNF_MonoGame.Engine.PsychEngine.FunkinLua.RunningScripts.ToArray())
+        {
+            string path = s?.ScriptName;
+            if (string.IsNullOrEmpty(path) || !global::FNF_MonoGame.Engine.FsCI.FileExists(path)) continue;
+            string src = global::FNF_MonoGame.Engine.FsCI.ReadAllText(path);
+            foreach (System.Text.RegularExpressions.Match m in rxImg.Matches(src))
+            {
+                string img = m.Groups[2].Success ? m.Groups[2].Value : m.Groups[4].Value;
+                if (img.Length == 0 || !seen.Add(img)) continue;
+                string resolved = Assets?.ResolvePath("images/" + img + ".png") ?? Assets?.ResolvePath("images/psych/" + img + ".png");
+                if (resolved == null) continue;
+                try { FNF_MonoGame.Engine.PsychEngine.LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); }
+                catch (Exception e) { Console.WriteLine($"[PRELOAD] lua image {img}: {e.Message}"); }
+            }
+            // runtime swaps only from song-specific scripts (custom_events/, data/<song>/, stages/): global scripts/ often
+            // hold mod-option swaps for every song (Golden Apple grace.lua) that would load unused characters
+            bool globalScript = string.Equals(System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(path)), "scripts", StringComparison.OrdinalIgnoreCase);
+            if (!globalScript)
+            foreach (System.Text.RegularExpressions.Match m in rxChar.Matches(src))
+                if (PreloadPsychChangeCharacter(m.Groups[3].Value, m.Groups[5].Value)) chars++;
+        }
+        // chart events whose custom_events script makes a sprite from its value (BorderBlue 'ShowImage' value1 = image):
+        // the value is an image path only when such a file exists
+        int evImgs = 0;
+        try
+        {
+            var evScripts = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in FNF_MonoGame.Engine.PsychEngine.FunkinLua.RunningScripts.ToArray())
+            {
+                string path = s?.ScriptName;
+                if (string.IsNullOrEmpty(path) || !global::FNF_MonoGame.Engine.FsCI.FileExists(path)) continue;
+                string src = global::FNF_MonoGame.Engine.FsCI.ReadAllText(path);
+                if (src.Contains("makeLuaSprite") || src.Contains("loadGraphic") || src.Contains("makeAnimatedLuaSprite"))
+                    evScripts.Add(System.IO.Path.GetFileNameWithoutExtension(path));
+            }
+            if (_chart?.Events != null && evScripts.Count > 0)
+                foreach (var ev in _chart.Events)
+                {
+                    if (string.IsNullOrEmpty(ev.Name) || !evScripts.Contains(ev.Name)) continue;
+                    var (v1, v2) = GetPsychEventValues(ev.Value);
+                    foreach (var v in new[] { v1, v2 })
+                    {
+                        if (string.IsNullOrWhiteSpace(v) || v.Length > 200 || !seen.Add(v.Trim())) continue;
+                        string resolved = Assets?.ResolvePath("images/" + v.Trim() + ".png");
+                        if (resolved == null) continue;
+                        FNF_MonoGame.Engine.PsychEngine.LuaImageCache.Get(global::FNF_MonoGame.Engine.FsCI.Fix(resolved)); evImgs++;
+                    }
+                }
+        }
+        catch (Exception e) { Console.WriteLine($"[PRELOAD] event images: {e.Message}"); }
+        Console.WriteLine($"[PRELOAD] lua static images: {seen.Count}, event images: {evImgs}, change-character targets: {chars} in {sw.ElapsedMilliseconds} ms");
     }
 }

@@ -320,6 +320,8 @@ public class XboxAudioManager : IDisposable
     public Sound PlaySound(string name, float volume, bool looped, bool autoDestroy) => PlaySound(name, volume);
 
     public void PreloadSound(string name) { try { LoadSfx(name); } catch { } }
+    /// <summary>Desktop AudioManager decodes preloads on a worker while &gt; 0; the Xbox path keeps decoding synchronously.</summary>
+    public int AsyncPreloadDepth;
 
     /// <summary>Decode the SFX every menu/gameplay screen uses up front, so the first press never waits on an OGG decode.</summary>
     public void PreloadCommonSfx()

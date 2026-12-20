@@ -50,6 +50,7 @@ public partial class PsychOnlineScene
         ProDrawActionBar();
         ProDrawToasts();
         if (_overlay == Overlay.Settings) ProDrawSettings();
+        if (_overlay == Overlay.Modifiers) ProDrawModifiers();
         if (_overlay == Overlay.Emote) ProDrawEmote(sb);
         if (_overlay == Overlay.ModPrompt) ProDrawModPrompt();
         ProDrawLobbyHints();
@@ -287,12 +288,24 @@ public partial class PsychOnlineScene
     {
         float bottom = BarY - 18f;
         if (bottom - y < 50f) return;
+        if (ChatTyping)
+        {   // chat input line (Enter sends; on Xbox the console keyboard is open over it)
+            float iy = bottom - 40f, iw = ColW - 24f;
+            FunkTheme.Panel(ColX + 12f, iy, iw, 34f, Color.White, 1f, 10f, 3f, 4f, FunkTheme.Yellow);
+            string buf = _textBuf ?? "", shown = buf;
+            while (shown.Length > 0 && FunkTheme.TextW(shown, 15f) > iw - 40f) shown = shown.Substring(1);
+            float tw = 0f;
+            if (shown.Length == 0) FunkTheme.Txt(SystemKeyboard.Enabled ? "Typing on the console keyboard..." : "Type a message...", ColX + 24f, iy + 9f, 15f, FunkTheme.Text2);
+            else tw = FunkTheme.Txt(shown, ColX + 24f, iy + 9f, 15f, FunkTheme.Ink);
+            if (((int)(_time * 2f)) % 2 == 0) ProUI.Rect(ColX + 25f + tw, iy + 7f, 2f, 20f, FunkTheme.Ink);
+            bottom = iy - 8f;
+        }
         var log = PsychOnline.Log;
         float bw = ColW - 24f, by = bottom;
         if (log.Count == 0)
         {
             FunkTheme.Panel(ColX + 12f, bottom - 40f, bw, 34f, FunkTheme.NavyLo, 0.9f, 10f, 3f, 0f);
-            FunkTheme.Txt("No messages yet - press CHAT to say hi!", ColX + 24f, bottom - 31f, 15f, FunkTheme.Text2);
+            FunkTheme.Txt(ChatTyping ? "No messages yet - say hi!" : "No messages yet - press CHAT to say hi!", ColX + 24f, bottom - 31f, 15f, FunkTheme.Text2);
             return;
         }
         for (int i = log.Count - 1; i >= 0; i--)

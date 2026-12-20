@@ -175,6 +175,7 @@ public static class GameBanana
     {
         public string Status = "Starting ...";
         public float Progress = -1f;    // 0..1, -1 = unknown
+        public long Bytes, TotalBytes;  // download counters (background download cards: MB/s)
         public string Result;           // installed mod folder (null while running / failed)
         public string Error;
         public bool Done;
@@ -318,11 +319,43 @@ public static class GameBanana
             while ((n = await src.ReadAsync(buf, 0, buf.Length, job.Cancel.Token).ConfigureAwait(false)) > 0)
             {
                 await dst.WriteAsync(buf, 0, n, job.Cancel.Token).ConfigureAwait(false);
-                got += n;
+                got += n; job.Bytes = got; job.TotalBytes = total;
                 job.Progress = total > 0 ? Math.Min(1f, got / (float)total) : -1f;
                 job.Status = total > 0 ? $"Downloading  {got / 1048576.0:0.0} / {total / 1048576.0:0.0} MB" : $"Downloading  {got / 1048576.0:0.0} MB";
             }
         }
+        return InstallDownloaded(tmp, ext, dir, mod, file, job, modUrl, wantModDir);
+    }
+
+    /// <summary>
+    /// Installs an archive that's already on disk (downloaded in the GAME FILES in-game web browser) as a mod, the same way as a
+    /// GameBanana download: V-Slice (Polymod) or Psych layout, 7z / RAR / TAR repacked, the mod enabled. <paramref name="pageUrl"/>
+    /// = the page it came from (saved as mod_url.txt). The archive is deleted afterwards.
+    /// </summary>
+    public static Job InstallLocalArchive(string archive, string pageUrl, string name)
+    {
+        var mod = new Mod { Id = ModIdFromUrl(pageUrl), Name = name };
+        var file = new FileInfo { Id = -1, Name = Path.GetFileName(archive), Url = pageUrl ?? "" };
+        var job = new Job { ModUrl = pageUrl, Source = name };
+        job.Task = Task.Run(() =>
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(ModsBase)) throw new Exception("mods folder not available");
+                string dir = Path.Combine(ModsBase, ".downloads");
+                Directory.CreateDirectory(dir);
+                string tmp = Path.Combine(dir, "web_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".part");
+                File.Copy(archive, tmp, true);
+                job.Result = InstallDownloaded(tmp, Path.GetExtension(archive).ToLowerInvariant(), dir, mod, file, job, mod.Id > 0 ? "https://gamebanana.com/mods/" + mod.Id : pageUrl, null);
+            }
+            catch (Exception e) { job.Error = (e.InnerException ?? e).Message; }
+            finally { job.Done = true; Console.WriteLine("[GB] web mod " + archive + " -> " + (job.Error != null ? "ERROR " + job.Error : job.Result + " (" + job.Layout + ")")); }
+        });
+        return job;
+    }
+
+    private static string InstallDownloaded(string tmp, string ext, string dir, Mod mod, FileInfo file, Job job, string modUrl, string wantModDir)
+    {
         job.Progress = -1f; job.Status = "Unpacking ...";
         string zip = tmp;
         try

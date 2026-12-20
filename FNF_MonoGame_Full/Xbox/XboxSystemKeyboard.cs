@@ -22,6 +22,9 @@ internal static class XboxSystemKeyboard
     private static Panel _host;
     private static CoreDispatcher _dispatcher;
 
+    /// <summary>The XAML panel over the game (SwapChainPanel): other overlays (GAME FILES web browser) go here too.</summary>
+    internal static Panel HostPanel => _host;
+
     public static void Install(Panel host)
     {
         _host = host;

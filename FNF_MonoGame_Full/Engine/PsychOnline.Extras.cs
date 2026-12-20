@@ -202,6 +202,8 @@ public static partial class PsychOnline
         ModJob = job; ModJobUrl = url;
         ModStatus = "Downloading " + url + " ...";
         ModTask = job.Task.ContinueWith(_ => job.Error != null ? "ERROR: " + job.Error : job.Result);
+        FNF_MonoGame.Scenes.DownloadToasts.Track("room:" + url, string.IsNullOrEmpty(want) ? "Room mod" : want, job,
+            () => { StartModDownload(url); return null; });   // retry: StartModDownload re-registers the same card
     }
 
     private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
@@ -330,7 +332,7 @@ public static partial class PsychOnline
         if (text.Length > 299) text = text.Substring(0, 299);
         Send("chat", text);
     }
-    public static readonly string[] ChatPresets = { "Hi!", "GG!", "Good luck, have fun!", "Ready?", "One more?", "Nice!", "Let's go!", "brb", "Playing from an Xbox!" };
+    public static readonly string[] ChatPresets = { "GG!", "Good luck, have fun!", "Ready?", "One more?" };
     /// <summary>Log/chat lines received since the last poll (PlayScene shows them during a match).</summary>
     public static readonly ConcurrentQueue<string> ChatFeed = new ConcurrentQueue<string>();
 

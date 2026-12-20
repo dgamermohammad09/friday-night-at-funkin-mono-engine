@@ -85,7 +85,31 @@ public partial class PlayScene
         if (_psyGroup.Count == 0) return;
         double pos = PsychSongPosMs();
         double kill = PsychNoteKillOffsetMs();
-        _psyGroup.RemoveAll(n => pos - n.strumTime > kill);
+        // PlayState.update notes loop: a note is hit / missed BEFORE the noteKillOffset check of the same iteration, so a
+        // late note (e.g. after a hitch) is never killed before its callback: keep heads the NoteField has not processed
+        // yet and tail pieces whose goodNoteHit/opponentNoteHit is still pending (else scripts got membersIndex -1 ->
+        // Golden Apple notafantasma.lua 'arithmetic on a nil value' bursts).
+        _psyGroup.RemoveAll(n => pos - n.strumTime > kill && !PsychGroupPending(n));
+    }
+
+    private bool PsychGroupPending(PNote v)
+    {
+        if (v.PieceIndex >= 0)
+        {
+            foreach (var tr in _psychSus)
+                if (!tr.Dropped && ReferenceEquals(tr.Src, v.Data) && tr.Next <= v.PieceIndex && v.PieceIndex < tr.Count) return true;
+            return false;
+        }
+        return !ReferenceEquals(PsychGroupLive(v), v);   // live NoteField note still there = not hit / missed yet
+    }
+
+    /// <summary>Psych spawns notes (update) before they can be hit; the port's NoteField can hit a note in the frame
+    /// before PsychGroupSpawn ran (hitches): spawn now so the callback gets the real members index.</summary>
+    internal int PsychGroupIndexEnsure(Func<int> find)
+    {
+        int i = find();
+        if (i < 0 && PsychNotes) { PsychGroupSpawn(); i = find(); }
+        return i;
     }
 
     /// <summary>beatHit: notes.sort(FlxSort.byY, DESCENDING) (upscroll: y grows with strumTime; a piece sits below its head).</summary>
@@ -143,6 +167,7 @@ public partial class PlayScene
     internal void PsychGroupUpdate()
     {
         if (!PsychNotes) return;
+        PNote.FrameStamp++;
         PsychGroupSpawn();
         PsychGroupKill();
     }

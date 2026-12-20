@@ -203,6 +203,13 @@ public class SaveVariables
     [JsonPropertyName("practice")] public bool Practice { get; set; } = false;
     [JsonPropertyName("botplay")] public bool Botplay { get; set; } = false;
     [JsonPropertyName("opponentplay")] public bool OpponentPlay { get; set; } = false;
+    // Psych Online gameplaySettings extras (GameplayChangersSubstate)
+    [JsonPropertyName("nobadnotes")] public bool NoBadNotes { get; set; } = false;
+    [JsonPropertyName("nomodchart")] public bool NoModchart { get; set; } = false;
+    [JsonPropertyName("mania")] public string Mania { get; set; } = "(Chart)";
+    [JsonPropertyName("scrollspeedbymania")] public bool ScrollSpeedByMania { get; set; } = false;
+    /// <summary>Other gameplaySettings keys (scrollspeed_6k, scrolltype_6k ...) as strings.</summary>
+    [JsonPropertyName("gameplayExtra")] public Dictionary<string, string> GameplayExtra { get; set; }
 
     // Note colors (ARGB hex values) [left, down, up, right] x [body, outline, shadow]
     [JsonPropertyName("arrowRGB")] public uint[][] ArrowRGB { get; set; } = new[]

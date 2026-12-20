@@ -85,6 +85,9 @@ public partial class PlayScene
         UpdateAbotFallbackAnchors();
         if (UseVSliceHud) HudUpdate(dt);
         if (_vsPlayState != null && !PsychNotes) VsUpdate(dt);   // V-Slice: onUpdate is dispatched during the countdown too
+        // Psych: FlxG updates the cameras (flash/fade/shake) and FlxTween/FlxTimer plugins during the countdown too
+        // (blazin onCreatePost cameraFlash black 1.5 s ends before the song starts natively; the port froze it until 0 s)
+        if (PsychNotes) { UpdateHxFlixel(dt); UpdatePsychCameras(dt); }
         // FlxCamera.updateFollow runs during the countdown too (PlayState.create -> resetCamera() snaps BEFORE startCountdown,
         // so a follow point set in onCountdownStart, e.g. QT obliterated.hxc, is reached by lerp while counting down).
         if (!_isPsychEngineStage && !PsychNotes && !_camFollowTweening)

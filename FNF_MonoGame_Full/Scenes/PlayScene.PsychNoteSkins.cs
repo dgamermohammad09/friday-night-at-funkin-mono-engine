@@ -75,7 +75,9 @@ public partial class PlayScene
         if (!PsychNotes || note == null || lane < 0 || lane > 3) return false;
         string tex = note.Texture;
         bool custom = !string.IsNullOrEmpty(tex);
-        uint[] rgb = custom ? null : (note.Data.Rgb ?? PsychNoteSkin.DefaultRgb(lane));   // default skin: arrowRGB of the lane
+        // default skin: arrowRGB of the lane; a custom texture disables rgbShader (Note.reloadNote) unless a script
+        // re-enables it afterwards (Golden Apple applecore: texture 'NOTE_assets-3D-GA' + rgbShader.enabled = true)
+        uint[] rgb = custom && note.Data.RgbDisabled ? null : (note.Data.Rgb ?? PsychNoteSkin.DefaultRgb(lane));
         string key = custom ? tex : UserNoteSkinKey;   // Options > Note Skin (Chip / Future / mod skins)
         var sheet = PsychNoteSheet(key);
         var frame = PsychPrefixFrame(key, sheet, PsychNoteSkin.ColArray[lane] + "0");

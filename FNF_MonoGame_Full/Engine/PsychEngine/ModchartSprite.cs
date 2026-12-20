@@ -23,7 +23,7 @@ public class ModchartSprite : FNF_MonoGame.Scenes.PlayScene.StaticStageProp
     public float ScrollFactorY { get => ScrollY; set => ScrollY = value; }
     public new bool Visible { get => base.Visible; set => base.Visible = value; }
     public bool Active { get; set; } = true;
-    public bool Antialiasing { get; set; } = true;
+    public bool Antialiasing { get => PsychAntialiasing; set => PsychAntialiasing = value; }
     public new int ZIndex { get => base.ZIndex; set => base.ZIndex = value; }
     public string BlendMode { get => Blend; set => Blend = value; }
     public new string Camera { get => base.Camera; set => base.Camera = value; }
@@ -94,7 +94,7 @@ public class ModchartSprite : FNF_MonoGame.Scenes.PlayScene.StaticStageProp
         base.AnimPlaying = true;
         base.CurrentFrame = reverse ? Math.Max(0, anim.FrameRects.Count - 1 - startFrame) : Math.Max(0, startFrame);
         base.SourceRect = anim.FrameRects[base.CurrentFrame];
-        base.Texture = SpriteSheet?.Texture;
+        base.Texture = SpriteSheet?.Texture ?? base.Texture; // loadGraphic grid sprites have no sheet
 
         if (_animOffsets.TryGetValue(name, out var offset))
             _currentOffset = offset;
@@ -285,6 +285,28 @@ public class ModchartSprite : FNF_MonoGame.Scenes.PlayScene.StaticStageProp
     /// <summary>
     /// Load a static graphic from a file path (HScript loadGraphic).
     /// </summary>
+    /// <summary>FlxSprite.loadGraphic(graphic, animated, frameWidth, frameHeight): animated -> FlxTileFrames grid cells
+    /// (row-major, 0 = whole width/height) used by animation.add(name, [indices]); frame 0 shown until an animation plays.</summary>
+    public ModchartSprite LoadGraphic(object graphic, bool animated) => LoadGraphic(graphic, animated, 0, 0, false, null);
+    public ModchartSprite LoadGraphic(object graphic, bool animated, double frameWidth) => LoadGraphic(graphic, animated, frameWidth, 0, false, null);
+    public ModchartSprite LoadGraphic(object graphic, bool animated, double frameWidth, double frameHeight) => LoadGraphic(graphic, animated, frameWidth, frameHeight, false, null);
+    public ModchartSprite LoadGraphic(object graphic, bool animated, double frameWidth, double frameHeight, bool unique) => LoadGraphic(graphic, animated, frameWidth, frameHeight, unique, null);
+    public ModchartSprite LoadGraphic(object graphic, bool animated, double frameWidthD, double frameHeightD, bool unique, string key)
+    { int frameWidth = (int)frameWidthD, frameHeight = (int)frameHeightD;
+        if (graphic is Texture2D t) LoadGraphic(t); else LoadGraphic(graphic?.ToString());
+        PsychGridFrames = null; SourceRect = null;
+        if (animated && Texture != null)
+        {
+            int fw = Math.Min(frameWidth > 0 ? frameWidth : Texture.Height, Texture.Width); // flixel FlxSprite.loadGraphic defaults
+            int fh = Math.Min(frameHeight > 0 ? frameHeight : fw, Texture.Height);
+            var cells = new System.Collections.Generic.List<Rectangle>();
+            for (int cy = 0; cy + fh <= Texture.Height; cy += fh)
+                for (int cx = 0; cx + fw <= Texture.Width; cx += fw) cells.Add(new Rectangle(cx, cy, fw, fh));
+            if (cells.Count > 0) { PsychGridFrames = cells; SourceRect = cells[0]; }
+        }
+        return this;
+    }
+
     public ModchartSprite LoadGraphic(string path)
     {
         if (string.IsNullOrEmpty(path)) return this;

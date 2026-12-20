@@ -111,7 +111,7 @@ public class AlphabetFont
             font.Texture = Texture2D.FromStream(FNFGame.Instance.GraphicsDevice, stream);
         }
 
-        var doc = XDocument.Load(xmlPath);
+        var doc = XDocument.Load(global::FNF_MonoGame.Engine.FsCI.Fix(xmlPath));
         var root = doc.Root;
         if (root == null) return null;
 

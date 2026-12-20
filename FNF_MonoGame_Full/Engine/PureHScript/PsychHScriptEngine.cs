@@ -16,6 +16,43 @@ namespace FNF_MonoGame.Engine.PureHScript
         public static object Arg(object[] a, int i) => a != null && i < a.Length ? a[i] : null;
     }
 
+    /// <summary>Haxe iterator over a C# collection (hasNext/next closures), snapshot like FlxTypedGroupIterator's length.</summary>
+    public sealed class HxEnumIterator : IRIS::haxe.lang.HxObject
+    {
+        private readonly List<object> _items = new(); private int _i;
+        public HxEnumIterator(System.Collections.IEnumerable src) { foreach (var o in src) _items.Add(o); }
+        public override object __hx_getField(string field, int hash, bool throwErrors, bool isCheck, bool handleProperties)
+        {
+            switch (field)
+            {
+                case "hasNext": return new HxFn(_ => _i < _items.Count);
+                case "next": return new HxFn(_ => _i < _items.Count ? _items[_i++] : null);
+            }
+            return base.__hx_getField(field, hash, throwErrors, isCheck, handleProperties);
+        }
+    }
+
+    /// <summary>Psych CustomInterp + iteration over port collections (game.notes, strum group members, C# lists).</summary>
+    public sealed class PortInterp : IRIS::psychlua.CustomInterp
+    {
+        public override object makeIterator(object v)
+        {
+            if (v is System.Collections.IEnumerable e && v is not string && v is not IRIS::haxe.lang.IHxObject) return new HxEnumIterator(e);
+            return base.makeIterator(v);
+        }
+
+        /// <summary>`new flixel.FlxCamera()` / `new openfl.filters.ShaderFilter(sh)`: a fully qualified class path is looked
+        /// up in the proxy imports (Haxe Type.resolveClass finds the real flixel class natively).</summary>
+        public override object cnew(string cl, IRIS::Array args)
+        {
+            var map = IRIS::crowplexus.iris.Iris.proxyImports;
+            if (cl != null && cl.IndexOf('.') > 0 && map != null && ((IRIS::haxe.ds.StringMap)(object)map).exists(cl)
+                && IRIS::haxe.lang.Runtime.callField(map, "get", 5144726, new object[] { cl }) is System.Type t)
+                return IRIS::Type.createInstance<object>(t, args);
+            return base.cnew(cl, args);
+        }
+    }
+
     /// <summary>Psych HScript extends Iris with origin / filePath / modFolder / parentLua ('this.origin' in scripts).</summary>
     public sealed class PsychIris : Iris
     {
@@ -80,7 +117,7 @@ namespace FNF_MonoGame.Engine.PureHScript
                 pi.filePath = pi.origin; pi.parentLua = ParentLua;
                 pi.modFolder = PsychModFolderOf(pi.origin);
                 _iris = pi;
-                var interp = new IRIS::psychlua.CustomInterp();
+                var interp = new PortInterp();
                 interp.set_parentInstance(_game);
                 interp.showPosOnLog = false;
                 _iris.interp = interp;
@@ -88,6 +125,8 @@ namespace FNF_MonoGame.Engine.PureHScript
                 Preset();
                 foreach (var kv in _pending) _iris.@set(kv.Key, kv.Value, NB(true));
                 _pending.Clear();
+                foreach (var kv in _pendingIfMissing) if (!_iris.exists(kv.Key)) _iris.@set(kv.Key, kv.Value, NB(true));
+                _pendingIfMissing.Clear();
                 _lastReturn = _iris.execute();
                 return true;
             }
@@ -123,6 +162,8 @@ namespace FNF_MonoGame.Engine.PureHScript
 
             // Classes (C# equivalents of the Psych/Flixel classes in HScript.preset)
             Set("FlxSprite", typeof(FNF_MonoGame.Scenes.HxFlxSprite));
+            Set("FlxText", typeof(FNF_MonoGame.Scenes.HxFlxText));
+            Set("FlxAnimate", typeof(FNF_MonoGame.Scenes.HxFlxAnimate));
             // flixel classes Psych's HScript.preset() exposes (C# shims in Scenes/PlayScene.HxFlixel.cs)
             Set("FlxG", typeof(FNF_MonoGame.Scenes.HxFlxG));
             Set("FlxCamera", typeof(FNF_MonoGame.Scenes.HxFlxCamera));
@@ -130,6 +171,7 @@ namespace FNF_MonoGame.Engine.PureHScript
             Set("FlxTween", typeof(FNF_MonoGame.Scenes.HxFlxTween));
             Set("FlxEase", typeof(FNF_MonoGame.Scenes.HxFlxEase));
             Set("FlxColor", typeof(FNF_MonoGame.Scenes.HxFlxColor));
+            Set("ShaderFilter", typeof(FNF_MonoGame.Scenes.HxShaderFilter)); // HScript.preset: openfl.filters.ShaderFilter
             Set("StringTools", typeof(FNF_MonoGame.Scenes.HxStringTools));
             RegisterProxyImports();
             Set("PlayState", typeof(FNF_MonoGame.Scenes.PlayScene));
@@ -163,7 +205,8 @@ namespace FNF_MonoGame.Engine.PureHScript
             // FlxState.add/remove/insert (Psych resolves these on the PlayState via parentInstance)
             if (_game is FNF_MonoGame.Scenes.PlayScene ps)
             {
-                Set("add", new HxFn(a => { ps.AddStageObject(HxFn.Arg(a, 0)); return HxFn.Arg(a, 0); }));
+                // FlxState.add appends to PlayState.members: in front of the character groups (Psych order)
+                Set("add", new HxFn(a => { var o = HxFn.Arg(a, 0); ps.AddStageObject(o); if (ps.PsychOrderActive && o is FNF_MonoGame.Scenes.PlayScene.StaticStageProp) ps.PsychOrderAdd(o, true); return o; }));
                 Set("remove", new HxFn(a => { ps.RemoveStageObject(HxFn.Arg(a, 0)); return HxFn.Arg(a, 0); }));
                 Set("insert", new HxFn(a =>
                 {
@@ -180,6 +223,9 @@ namespace FNF_MonoGame.Engine.PureHScript
             if (_proxied) return; _proxied = true;
             void P(string n, object t) { try { Iris.addProxyImport(n, t); } catch { } }
             P("flixel.FlxSprite", typeof(FNF_MonoGame.Scenes.HxFlxSprite));
+            P("flixel.text.FlxText", typeof(FNF_MonoGame.Scenes.HxFlxText));
+            P("flixel.text.FlxText.FlxTextBorderStyle", typeof(FNF_MonoGame.Scenes.HxFlxTextBorderStyle));
+            P("flixel.text.FlxTextBorderStyle", typeof(FNF_MonoGame.Scenes.HxFlxTextBorderStyle));
             P("flixel.FlxG", typeof(FNF_MonoGame.Scenes.HxFlxG));
             P("flixel.FlxCamera", typeof(FNF_MonoGame.Scenes.HxFlxCamera));
             P("flixel.util.FlxTimer", typeof(FNF_MonoGame.Scenes.HxFlxTimer));
@@ -188,10 +234,13 @@ namespace FNF_MonoGame.Engine.PureHScript
             P("flixel.util.FlxColor", typeof(FNF_MonoGame.Scenes.HxFlxColor));
             P("StringTools", typeof(FNF_MonoGame.Scenes.HxStringTools));
             P("openfl.geom.Matrix", typeof(FNF_MonoGame.Scenes.HxMatrix));
+            P("openfl.filters.ShaderFilter", typeof(FNF_MonoGame.Scenes.HxShaderFilter));
             P("flixel.math.FlxMath", typeof(FNF_MonoGame.Scenes.HxFlxMath));
+            P("funkin.vis.dsp.SpectralAnalyzer", typeof(FNF_MonoGame.Scenes.HxSpectralAnalyzer));
             P("backend.ClientPrefs", typeof(ClientPrefs));
             P("backend.Paths", typeof(PsychPaths));
             P("states.PlayState", typeof(FNF_MonoGame.Scenes.PlayScene));
+            P("states.MainMenuState", typeof(FNF_MonoGame.Engine.PsychEngine.HxMainMenuState)); // psychEngineVersion
             P("objects.Character", typeof(FNF_MonoGame.Gameplay.Character));
             PsychHScriptPresets.RegisterProxies(P);
         }
@@ -253,6 +302,15 @@ namespace FNF_MonoGame.Engine.PureHScript
         }
 
         public object GetVariable(string name) => _iris != null && _iris.exists(name) ? _iris.@get(name) : null;
+
+        /// <summary>addHaxeLibrary of a class the port has no stand-in for: only fill the name if preset() did not define it.</summary>
+        public void SetVariableIfMissing(string name, object value)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            if (_iris == null) _pendingIfMissing[name] = value;
+            else if (!_iris.exists(name)) _iris.@set(name, value, NB(true));
+        }
+        private readonly Dictionary<string, object> _pendingIfMissing = new();
 
         public void Destroy()
         {

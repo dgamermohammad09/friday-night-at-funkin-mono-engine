@@ -1,3 +1,7 @@
+// PC (WindowsDX): Media Foundation SourceReader fallback for videos the MonoGame sample-grabber topology cannot decode
+#if !XBOX_UWP && !FNF_CROSSPLATFORM
+#define FNF_DX_SRCREADER
+#endif
 using System;
 using System.Globalization;
 using System.IO;
@@ -30,8 +34,15 @@ public sealed class VideoCutscenePlayer : IDisposable
     private VideoPlayer _player;
     private bool _started, _paused;
     private Texture2D _lastTex;
+    private string _path;
+#if FNF_DX_SRCREADER
+    private DxSourceReaderFrames _sr;
+    private bool _srTried;
+#endif
     public readonly float DurationSeconds;
     public bool Visible = true;
+    private static readonly bool _drawLog = System.Environment.GetEnvironmentVariable("FNF_VIDEOLOG") == "1";
+    private int _drawLogN;
     public string Id { get; }
     /// <summary>True once the video reached its end (VideoPlayer stopped by itself).</summary>
     public bool Ended { get; private set; }
@@ -114,7 +125,7 @@ public sealed class VideoCutscenePlayer : IDisposable
             };
             var (content, video) = load();
             Console.WriteLine($"[VIDEO] loaded {id}: {w}x{h} {fps} fps {durMs} ms");
-            return new VideoCutscenePlayer(id, content, video, durMs / 1000f) { _reload = load };
+            return new VideoCutscenePlayer(id, content, video, durMs / 1000f) { _reload = load, _path = mp4 };
         }
         catch (Exception ex)
         {
@@ -226,9 +237,54 @@ public sealed class VideoCutscenePlayer : IDisposable
         try { _player?.Stop(); } catch { }
         try { _player?.Dispose(); } catch { }
         _player = null; _lastTex = null;
+        DisposeSr();
         try { _content?.Unload(); _content?.Dispose(); } catch { }
         try { (_content, _video) = _reload(); } catch (Exception ex) { Console.WriteLine($"[VIDEO] reload failed: {ex.Message}"); Ended = true; return; }
         if (!Play(volume)) Ended = true;
+    }
+
+    // WindowsDX VideoPlayer.GetTexture() copies the sample-grabber buffer into a Width x Height texture: when the decoder
+    // output is padded (H.264 1920x1080 -> 1920x1088 RGB32 buffer; any size that is not a multiple of 16) SetData throws,
+    // GetTexture retries 5x with Thread.Sleep (0..200 ms = ~0.5 s per draw) and the video is black (Tabi Last Chance end
+    // video). Here the buffer is read directly (Video.SampleGrabber.TextureData), the padded size inferred from its
+    // length and the visible Width x Height part drawn. Other platforms (UWP player, ffmpeg Video): GetTexture().
+    private static readonly System.Reflection.BindingFlags NPI = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+    private static readonly System.Reflection.PropertyInfo _grabberProp = typeof(Video).GetProperty("SampleGrabber", NPI);
+    private static System.Reflection.PropertyInfo _grabDataProp;
+    private Texture2D _frameTex;
+    private Rectangle _frameSrc;
+    private Texture2D GetFrame(VideoPlayer p, GraphicsDevice gd)
+    {
+        if (_grabberProp == null || gd == null) { var t = p.GetTexture(); if (t != null) _frameSrc = t.Bounds; return t; }
+        object grabber = _grabberProp.GetValue(_video);
+        if (grabber == null) return null;
+        _grabDataProp ??= grabber.GetType().GetProperty("TextureData", NPI);
+        if (!(_grabDataProp?.GetValue(grabber) is byte[] data)) return null;
+        int w = _video.Width, h = _video.Height, px = data.Length / 4, tw = w, th = h;
+        if (px != w * h)
+        {
+            bool found = false;
+            for (int sw = w; sw < w + 64 && !found; sw++)
+                for (int sh = h; sh < h + 64; sh++)
+                    if (sw * sh == px) { tw = sw; th = sh; found = true; break; }
+            if (!found) return null;
+        }
+        if (_frameTex == null || _frameTex.IsDisposed || _frameTex.Width != tw || _frameTex.Height != th)
+        {
+            _frameTex?.Dispose();
+            _frameTex = new Texture2D(gd, tw, th, false, SurfaceFormat.Bgr32);
+        }
+        _frameTex.SetData(data, 0, tw * th * 4);
+        _frameSrc = new Rectangle(0, 0, w, h);
+        return _frameTex;
+    }
+
+    private void DisposeSr()
+    {
+#if FNF_DX_SRCREADER
+        try { _sr?.Dispose(); } catch { }
+        _sr = null; _srTried = false;
+#endif
     }
 
     /// <summary>FlxVideoSprite drawn on camCutscene: scale = min(W/w, H/h), screenCenter().</summary>
@@ -236,12 +292,32 @@ public sealed class VideoCutscenePlayer : IDisposable
     {
         if (!Visible || _player == null) return;
         Texture2D tex = null;
-        try { if (_player.State != MediaState.Stopped) tex = _player.GetTexture(); } catch { tex = null; }
+        var __gt = System.Diagnostics.Stopwatch.StartNew();
+        try { if (_player.State != MediaState.Stopped) tex = GetFrame(_player, sb.GraphicsDevice); } catch { tex = null; }
+#if FNF_DX_SRCREADER
+        // MonoGame's session topology (H.264 -> RGB32 sample grabber) delivers no frame for some files (Tabi 'tabi has a
+        // crashout' 1920x1080: MF_E_ATTRIBUTENOTFOUND on the video branch; audio + clock still run). After 0.25 s of
+        // clock without a frame, decode the picture with a SourceReader (video processing on) synced to the clock.
+        if (tex == null && !_srTried && _path != null && _player.State == MediaState.Playing && PositionSeconds > 0.25)
+        {
+            _srTried = true;
+            Console.WriteLine($"[VIDEO] no frame from the sample grabber: SourceReader fallback '{Id}'");
+            _sr = new DxSourceReaderFrames(_path);
+        }
+        if (_sr != null && !_sr.Failed)
+        {
+            var t2 = _sr.Frame(sb.GraphicsDevice, PositionSeconds, ref _frameSrc);
+            if (t2 != null) tex = t2;
+        }
+#endif
+        double __gtMs = __gt.Elapsed.TotalMilliseconds;
         if (tex != null) _lastTex = tex; else tex = _lastTex;
+        if (_drawLog && ++_drawLogN % 10 == 1) System.Console.WriteLine($"[VIDEO] draw n={_drawLogN} getTex={__gtMs:F1}ms state={_player.State} pos={PositionSeconds:F2} tex={(tex == null ? "null" : tex.Width + "x" + tex.Height + (tex.IsDisposed ? " disposed" : ""))}");
         if (tex == null || tex.IsDisposed) return;
-        float scale = Math.Min(screenW / (float)tex.Width, screenH / (float)tex.Height);
-        float w = tex.Width * scale, h = tex.Height * scale;
-        sb.Draw(tex, new Rectangle((int)Math.Round((screenW - w) / 2f), (int)Math.Round((screenH - h) / 2f), (int)Math.Round(w), (int)Math.Round(h)), Color.White);
+        Rectangle src = _frameSrc.Width > 0 && _frameSrc.Width <= tex.Width && _frameSrc.Height <= tex.Height ? _frameSrc : tex.Bounds;
+        float scale = Math.Min(screenW / (float)src.Width, screenH / (float)src.Height);
+        float w = src.Width * scale, h = src.Height * scale;
+        sb.Draw(tex, new Rectangle((int)Math.Round((screenW - w) / 2f), (int)Math.Round((screenH - h) / 2f), (int)Math.Round(w), (int)Math.Round(h)), src, Color.White);
     }
 
     public void Dispose()
@@ -249,6 +325,8 @@ public sealed class VideoCutscenePlayer : IDisposable
         try { _player?.Stop(); } catch { }
         try { _player?.Dispose(); } catch { }
         _player = null; _lastTex = null;
+        try { _frameTex?.Dispose(); } catch { } _frameTex = null;
+        DisposeSr();
         try { _content?.Unload(); _content?.Dispose(); } catch { }
     }
 }
@@ -308,3 +386,190 @@ internal sealed class XnbVideoContent : ContentManager
         bw.Write((byte)u);
     }
 }
+
+#if FNF_DX_SRCREADER
+/// <summary>Decodes the video picture of an .mp4 with a Media Foundation SourceReader on a background thread; the main
+/// thread shows the newest frame whose timestamp is at or before the player clock. The decoder's NV12 output is converted
+/// to BGRX here (BT.709 for HD, BT.601 below 720 lines, limited range - what VLC/hxvlc assumes for untagged H.264): MF's own
+/// RGB32 "video processing" path is ~6x slower (1080p ~12 fps under load), too slow for real time.</summary>
+internal sealed class DxSourceReaderFrames : IDisposable
+{
+    private static readonly Guid NV12 = new Guid("3231564E-0000-0010-8000-00AA00389B71");
+    private readonly object _lk = new object();
+    private readonly System.Collections.Generic.Queue<(long ts, byte[] data)> _q = new System.Collections.Generic.Queue<(long, byte[])>();
+    private readonly System.Collections.Concurrent.ConcurrentBag<byte[]> _pool = new System.Collections.Concurrent.ConcurrentBag<byte[]>();
+    private readonly System.Threading.Thread _thread;
+    private volatile bool _stop;
+    public volatile bool Failed, Eos;
+    private int _w, _h, _stride;
+    private bool _nv12;
+    private Texture2D _tex;
+    private double _decMs, _cvtMs; private int _decN, _frameN, _dropN; private long _shownTs;
+    private long _clockTicks; // player clock (100 ns), written by Frame() on the main thread
+    private static readonly bool _log = Environment.GetEnvironmentVariable("FNF_VIDEOLOG") == "1";
+
+    public DxSourceReaderFrames(string path)
+    {
+        _thread = new System.Threading.Thread(() => Run(path)) { IsBackground = true, Name = "VideoSourceReader" };
+        _thread.Start();
+    }
+
+    private static SharpDX.MediaFoundation.SourceReader Open(string path, bool nv12)
+    {
+        var attr = new SharpDX.MediaFoundation.MediaAttributes(2);
+        if (!nv12) attr.Set(SharpDX.MediaFoundation.SourceReaderAttributeKeys.EnableVideoProcessing, 1);
+        var reader = new SharpDX.MediaFoundation.SourceReader(path, attr);
+        attr.Dispose();
+        try
+        {
+            using var t = new SharpDX.MediaFoundation.MediaType();
+            t.Set(SharpDX.MediaFoundation.MediaTypeAttributeKeys.MajorType, SharpDX.MediaFoundation.MediaTypeGuids.Video);
+            t.Set(SharpDX.MediaFoundation.MediaTypeAttributeKeys.Subtype, nv12 ? NV12 : SharpDX.MediaFoundation.VideoFormatGuids.Rgb32);
+            reader.SetCurrentMediaType(SharpDX.MediaFoundation.SourceReaderIndex.FirstVideoStream, t);
+            return reader;
+        }
+        catch { reader.Dispose(); throw; }
+    }
+
+    private void Run(string path)
+    {
+        try
+        {
+            SharpDX.MediaFoundation.MediaManager.Startup();
+            SharpDX.MediaFoundation.SourceReader reader;
+            try { reader = Open(path, true); _nv12 = true; }
+            catch { reader = Open(path, false); _nv12 = false; }
+            using var _r = reader;
+            reader.SetStreamSelection(SharpDX.MediaFoundation.SourceReaderIndex.AllStreams, false);
+            reader.SetStreamSelection(SharpDX.MediaFoundation.SourceReaderIndex.FirstVideoStream, true);
+            using (var cur = reader.GetCurrentMediaType(SharpDX.MediaFoundation.SourceReaderIndex.FirstVideoStream))
+            {
+                long fs = cur.Get(SharpDX.MediaFoundation.MediaTypeAttributeKeys.FrameSize);
+                _w = (int)(fs >> 32); _h = (int)(fs & 0xffffffff);
+                int bpp = _nv12 ? 1 : 4;
+                try { _stride = Math.Abs(cur.Get(SharpDX.MediaFoundation.MediaTypeAttributeKeys.DefaultStride)); } catch { _stride = _w * bpp; }
+                if (_stride < _w * bpp) _stride = _w * bpp;
+            }
+            bool bt709 = _h >= 720;
+            Console.WriteLine($"[VIDEO] SourceReader {(_nv12 ? "NV12" : "RGB32")} {_w}x{_h} stride {_stride}");
+            byte[] raw = null;
+            while (!_stop)
+            {
+                lock (_lk) { while (_q.Count >= 4 && !_stop) System.Threading.Monitor.Wait(_lk, 50); }
+                if (_stop) break;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var sample = reader.ReadSample(SharpDX.MediaFoundation.SourceReaderIndex.FirstVideoStream, SharpDX.MediaFoundation.SourceReaderControlFlags.None,
+                    out int _, out var flags, out long ts);
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                if ((flags & SharpDX.MediaFoundation.SourceReaderFlags.Endofstream) != 0) { sample?.Dispose(); Eos = true; break; }
+                if (sample == null) continue;
+                // late frame (conversion slower than real time under load): drop it instead of showing the video behind the audio
+                if (ts + 1000000 < System.Threading.Interlocked.Read(ref _clockTicks)) { sample.Dispose(); _dropN++; continue; }
+                int outLen = _w * _h * 4;
+                if (!_pool.TryTake(out byte[] data) || data.Length != outLen) data = new byte[outLen];
+                using (var buf = sample.ConvertToContiguousBuffer())
+                {
+                    IntPtr ptr = buf.Lock(out int _, out int len);
+                    try
+                    {
+                        if (_nv12)
+                        {
+                            if (raw == null || raw.Length < len) raw = new byte[len];
+                            System.Runtime.InteropServices.Marshal.Copy(ptr, raw, 0, len);
+                            int planeRows = (int)(len / (_stride * 1.5));
+                            if (planeRows < _h) planeRows = _h;
+                            Nv12ToBgrx(raw, len, _stride, planeRows, _w, _h, data, bt709);
+                        }
+                        else
+                        {
+                            for (int y = 0; y < _h && (y + 1) * _stride <= len; y++)
+                                System.Runtime.InteropServices.Marshal.Copy(ptr + y * _stride, data, y * _w * 4, _w * 4);
+                        }
+                    }
+                    finally { buf.Unlock(); }
+                }
+                sample.Dispose();
+                long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                _decMs += (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency; _cvtMs += (t2 - t1) * 1000.0 / System.Diagnostics.Stopwatch.Frequency; _decN++;
+                lock (_lk) _q.Enqueue((ts, data));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[VIDEO] SourceReader failed: {ex.GetType().Name}: {ex.Message}");
+            Failed = true;
+        }
+    }
+
+    private static void Nv12ToBgrx(byte[] src, int len, int stride, int planeRows, int w, int h, byte[] dst, bool bt709)
+    {
+        // limited-range YCbCr -> RGB, 10-bit fixed point
+        int cy = 1192, crv = bt709 ? 1836 : 1634, cgu = bt709 ? 218 : 401, cgv = bt709 ? 546 : 833, cbu = bt709 ? 2163 : 2066;
+        int uvBase = stride * planeRows;
+        System.Threading.Tasks.Parallel.For(0, (h + 1) / 2, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, yy =>
+        {
+            int uvRow = uvBase + yy * stride;
+            if (uvRow + w > len) return;
+            for (int y = yy * 2; y < Math.Min(h, yy * 2 + 2); y++)
+            {
+                int yRow = y * stride, d = y * w * 4;
+                for (int x = 0; x < w; x += 2)
+                {
+                    int u = src[uvRow + x] - 128, v = src[uvRow + x + 1] - 128;
+                    int rr = crv * v + 512, gg = -cgu * u - cgv * v + 512, bb = cbu * u + 512;
+                    for (int k = 0; k < 2 && x + k < w; k++)
+                    {
+                        int Y = (src[yRow + x + k] - 16) * cy;
+                        int r = (Y + rr) >> 10, g = (Y + gg) >> 10, b = (Y + bb) >> 10;
+                        dst[d] = (byte)(b < 0 ? 0 : b > 255 ? 255 : b);
+                        dst[d + 1] = (byte)(g < 0 ? 0 : g > 255 ? 255 : g);
+                        dst[d + 2] = (byte)(r < 0 ? 0 : r > 255 ? 255 : r);
+                        dst[d + 3] = 255;
+                        d += 4;
+                    }
+                }
+            }
+        });
+    }
+
+    /// <summary>Newest decoded frame at or before the clock position (null until the first one).</summary>
+    public Texture2D Frame(GraphicsDevice gd, double posSec, ref Rectangle src)
+    {
+        byte[] pick = null;
+        long now = (long)(posSec * 10000000.0) + 1;
+        System.Threading.Interlocked.Exchange(ref _clockTicks, now);
+        lock (_lk)
+        {
+            while (_q.Count > 0 && _q.Peek().ts <= now)
+            {
+                if (pick != null) _pool.Add(pick);
+                var f = _q.Dequeue(); pick = f.data; _shownTs = f.ts;
+            }
+            if (pick != null) System.Threading.Monitor.PulseAll(_lk);
+        }
+        if (pick != null && _w > 0)
+        {
+            if (_tex == null || _tex.IsDisposed || _tex.Width != _w || _tex.Height != _h)
+            {
+                _tex?.Dispose();
+                _tex = new Texture2D(gd, _w, _h, false, SurfaceFormat.Bgr32);
+            }
+            _tex.SetData(pick, 0, _w * _h * 4);
+            _pool.Add(pick);
+        }
+        if (_tex != null) src = new Rectangle(0, 0, _w, _h);
+        if (_log && ++_frameN % 60 == 0)
+            Console.WriteLine($"[VIDEO] SR pos={posSec:F2} shown={_shownTs / 1e7:F2} q={_q.Count} decoded={_decN} dropped={_dropN} dec={(_decN > 0 ? _decMs / _decN : 0):F1}ms cvt={(_decN > 0 ? _cvtMs / _decN : 0):F1}ms");
+        return _tex;
+    }
+
+    public void Dispose()
+    {
+        _stop = true;
+        lock (_lk) System.Threading.Monitor.PulseAll(_lk);
+        try { _thread.Join(2000); } catch { }
+        try { _tex?.Dispose(); } catch { }
+        _tex = null;
+    }
+}
+#endif

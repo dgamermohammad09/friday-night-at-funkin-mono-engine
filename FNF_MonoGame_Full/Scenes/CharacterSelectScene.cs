@@ -221,17 +221,18 @@ public partial class CharacterSelectScene : Scene
                 _loadStatus = "Loading stage...";
                 _bgTex = Assets.LoadTexture(b + "/stage/bg.png");
                 if (_bgTex == Assets.Pixel) _bgTex = null;
-                if (_bgTex != null) SpriteSheet.PremultiplyAlpha(_bgTex);
+                PremulOnce(_bgTex);
                 _curtainsTex = Assets.LoadTexture(b + "/stage/curtains.png");
                 if (_curtainsTex == Assets.Pixel) _curtainsTex = null;
-                if (_curtainsTex != null) SpriteSheet.PremultiplyAlpha(_curtainsTex);
+                PremulOnce(_curtainsTex);
                 _charLightTex = Assets.LoadTexture(b + "/stage/character_light.png");
                 if (_charLightTex == Assets.Pixel) _charLightTex = null;
-                if (_charLightTex != null) SpriteSheet.PremultiplyAlpha(_charLightTex);
+                PremulOnce(_charLightTex);
                 _chooseDipshitTex = Assets.LoadTexture(b + "/stage/choose_dipshit.png");
                 if (_chooseDipshitTex == Assets.Pixel) _chooseDipshitTex = null;
                 _fgBlurTex = Assets.LoadTexture(b + "/stage/fg_blur.png");
                 if (_fgBlurTex == Assets.Pixel) _fgBlurTex = null;
+                PremulOnce(_fgBlurTex);   // OpenFL MULTIPLY = (DST_COLOR, ONE_MINUS_SRC_ALPHA) on PREMULTIPLIED pixels; straight alpha tinted the stage green
                 _chooseDarkTex = Assets.LoadTexture(b + "/stage/choose_dark.png");
                 if (_chooseDarkTex == Assets.Pixel) _chooseDarkTex = null;
                 break;
@@ -251,7 +252,7 @@ public partial class CharacterSelectScene : Scene
                 if (_stageSheet != null)
                 {
                     _stageSprite = new AnimatedSprite { Sheet = _stageSheet };
-                    var anim = FindAnim(_stageSheet, "default", "stage");
+                    var anim = FindAnim(_stageSheet, "stage full", "default", "stage");
                     if (anim != null) _stageSprite.PlayAnimation(anim, true, true);
                 }
                 break;
@@ -262,14 +263,14 @@ public partial class CharacterSelectScene : Scene
                 if (_speakersSheet != null)
                 {
                     _speakersSprite = new AnimatedSprite { Sheet = _speakersSheet };
-                    var anim = FindAnim(_speakersSheet, "default", "speakers");
+                    var anim = FindAnim(_speakersSheet, "Speakers ALL", "default", "speakers");
                     if (anim != null) _speakersSprite.PlayAnimation(anim, true, true);
                 }
                 _barSheet = SpriteSheet.Load(Game, b + "/stage/bar", preRenderComposites: true, deferComposites: true);
                 if (_barSheet != null)
                 {
                     _barSprite = new AnimatedSprite { Sheet = _barSheet };
-                    var anim = FindAnim(_barSheet, "default", "bar");
+                    var anim = FindAnim(_barSheet, "name bar animated", "default", "bar");
                     if (anim != null) _barSprite.PlayAnimation(anim, true, true);
                 }
                 break;
@@ -392,7 +393,7 @@ public partial class CharacterSelectScene : Scene
         foreach (var cn in _charIds)
         { if (LoadRegistryChill(cn)) continue; // mod players: charSelect/<id>Chill atlas or Sparrow
             // Player sprite (BF/Pico on the right) — NO PremultiplyAlpha (use _compositeBlend)
-            var ps = SpriteSheet.Load(Game, b + "/" + cn + "/player", preRenderComposites: true, preRenderFilter: new[] { "Enter", "Idle", "Confirm", "Cancel", "Exit", "slidein", "idle", "select", "deselect", "slideout", "unlock" }, deferComposites: true, applyStageInstanceTransform: true);
+            var ps = SpriteSheet.Load(Game, b + "/" + cn + "/player", preRenderComposites: true, preRenderFilter: new[] { "Enter", "Idle", "Confirm", "Cancel", "Exit", "slidein", "idle", "select", "deselect", "slideout", "unlock" }, deferComposites: true, applyStageInstanceTransform: true, swfMode: true);   // CharSelectPlayer / CharSelectGF use swfMode
             Console.WriteLine($"[CharSelect] {cn}/player: loaded={ps != null} tex={ps?.Texture != null} anims=[{(ps != null ? string.Join(",", ps.Animations.Keys) : "")}] raw=[{(ps != null ? string.Join(",", ps.RawCompositeData.Keys) : "")}] rawCounts=[{(ps != null ? string.Join(",", ps.RawCompositeData.Select(r => $"{r.Key}:{r.Value.Count}t/{(r.Value.Count > 0 ? r.Value[0].Count.ToString() : "0")}p")) : "")}]");
             if (ps != null)
             {
@@ -417,7 +418,7 @@ public partial class CharacterSelectScene : Scene
             }
 
             // Spectator sprite (GF/Nene on the left) — NO PremultiplyAlpha (use _compositeBlend)
-            var ss = SpriteSheet.Load(Game, b + "/" + cn + "/spectator", preRenderComposites: true, preRenderFilter: new[] { "Enter", "IdleLeft", "IdleRight", "Confirm", "Cancel", "Exit", "idle", "confirm", "deselect" }, deferComposites: true, applyStageInstanceTransform: true);
+            var ss = SpriteSheet.Load(Game, b + "/" + cn + "/spectator", preRenderComposites: true, preRenderFilter: new[] { "Enter", "IdleLeft", "IdleRight", "Confirm", "Cancel", "Exit", "idle", "confirm", "deselect" }, deferComposites: true, applyStageInstanceTransform: true, swfMode: true);   // CharSelectPlayer / CharSelectGF use swfMode
             if (ss != null)
             {
                 _spectatorSheets[cn] = ss;
@@ -459,17 +460,17 @@ public partial class CharacterSelectScene : Scene
         }
         if (_stageSprite != null && _stageSheet != null)
         {
-            var anim = FindAnim(_stageSheet, "default", "stage");
+            var anim = FindAnim(_stageSheet, "stage full", "default", "stage");
             if (anim != null) _stageSprite.PlayAnimation(anim, true, true);
         }
         if (_speakersSprite != null && _speakersSheet != null)
         {
-            var anim = FindAnim(_speakersSheet, "default", "speakers");
+            var anim = FindAnim(_speakersSheet, "Speakers ALL", "default", "speakers");
             if (anim != null) _speakersSprite.PlayAnimation(anim, true, true);
         }
         if (_barSprite != null && _barSheet != null)
         {
-            var anim = FindAnim(_barSheet, "default", "bar");
+            var anim = FindAnim(_barSheet, "name bar animated", "default", "bar");
             if (anim != null) _barSprite.PlayAnimation(anim, true, true);
         }
 
@@ -1156,7 +1157,8 @@ public partial class CharacterSelectScene : Scene
         // 3. Stage (original: position (-2, 1), scrollFactor 1, applyStageMatrix)
         {
             var so = _stageSheet?.StageOffset ?? Vector2.Zero;
-            DrawAnimatedSprite(spriteBatch, _stageSprite, -2f + so.X - scrollX, 1f + so.Y - scrollY, 1f);
+            if (!DrawStageAtlas(spriteBatch, _stageSprite, _stageSheet, -2f - scrollX, 1f - scrollY, 1f, 1f))
+                DrawAnimatedSprite(spriteBatch, _stageSprite, -2f + so.X - scrollX, 1f + so.Y - scrollY, 1f);
         }
 
         // 4. Curtains (original: position (-212,-99), scrollFactor 1.4)
@@ -1172,21 +1174,24 @@ public partial class CharacterSelectScene : Scene
         spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: _multiplyBlend, transformMatrix: _zoomMatrix);
 
         // 5. Bar (original: (0,0), blend MULTIPLY, scale.x=2.5, scrollFactor 0, applyStageMatrix)
-        if (_barSprite != null)
+        if (_barSprite != null && !CsSkip("bar"))
         {
             var bo = _barSheet?.StageOffset ?? Vector2.Zero;
-            _barSprite.Position = new Vector2(bo.X, _barSlideY + bo.Y);
-            _barSprite.Scale = new Vector2(2.5f, 1f);
-            _barSprite.Draw(spriteBatch);
+            if (!DrawStageAtlas(spriteBatch, _barSprite, _barSheet, 0f, _barSlideY, 2.5f, 1f))
+            {
+                _barSprite.Position = new Vector2(bo.X, _barSlideY + bo.Y);
+                _barSprite.Scale = new Vector2(2.5f, 1f);
+                _barSprite.Draw(spriteBatch);
+            }
         }
 
         spriteBatch.End();
 
         // === Additive batch: charLight (original: blend = BlendMode.ADD) ===
-        spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: BlendState.Additive, transformMatrix: _zoomMatrix);
+        spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: Environment.GetEnvironmentVariable("FNF_CS_LIGHTADD") == "1" ? BlendState.Additive : BlendState.AlphaBlend, transformMatrix: _zoomMatrix);   // v0.8.1 charLight/charLightGF: no blend set (NORMAL)
 
         // 6. Character lights (original: (800, 250) and (180, 240), scrollFactor 1, blend ADD)
-        if (_charLightTex != null)
+        if (_charLightTex != null && !CsSkip("light"))
         {
             spriteBatch.Draw(_charLightTex, new Vector2(800f - scrollX, 250f - scrollY), Color.White);
             spriteBatch.Draw(_charLightTex, new Vector2(180f - scrollX, 240f - scrollY), Color.White);
@@ -1239,7 +1244,8 @@ public partial class CharacterSelectScene : Scene
         // 9. Speakers (original: (-10, 0), scrollFactor 1.8, scale 1.05, applyStageMatrix)
         {
             var spo = _speakersSheet?.StageOffset ?? Vector2.Zero;
-            DrawAnimatedSprite(spriteBatch, _speakersSprite, -10f + spo.X - scrollX * 1.8f, spo.Y - scrollY * 1.8f, 1.05f);
+            if (!DrawStageAtlas(spriteBatch, _speakersSprite, _speakersSheet, -10f - scrollX * 1.8f, -scrollY * 1.8f, 1.05f, 1.05f))
+                DrawAnimatedSprite(spriteBatch, _speakersSprite, -10f + spo.X - scrollX * 1.8f, spo.Y - scrollY * 1.8f, 1.05f);
         }
 
         spriteBatch.End();
@@ -1248,7 +1254,7 @@ public partial class CharacterSelectScene : Scene
         spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: _multiplyBlend, transformMatrix: _zoomMatrix);
 
         // 10. Foreground blur (original: (-125, 170), blend MULTIPLY, scrollFactor 1, NO intro tween)
-        if (_fgBlurTex != null)
+        if (_fgBlurTex != null && !CsSkip("fg"))
             spriteBatch.Draw(_fgBlurTex, new Vector2(-125f - scrollX, 170f - scrollY), Color.White);
 
         spriteBatch.End();
@@ -1268,10 +1274,10 @@ public partial class CharacterSelectScene : Scene
         spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: BlendState.Additive);
 
         // 13. Dipshit blur glow (original: 419, -65, blend ADD, scrollFactor 0)
-        DrawAnimatedSprite(spriteBatch, _chooseBlurSprite, 419, -65 + _blurSlideY, 1f);
+        if (!CsSkip("glow")) DrawAnimatedSprite(spriteBatch, _chooseBlurSprite, 419, -65 + _blurSlideY, 1f);
 
         // 14. Dipshit backing glow (original: 423, -17, blend ADD, scrollFactor 0)
-        DrawAnimatedSprite(spriteBatch, _chooseBackingSprite, 423, -17 + _backingSlideY, 1f);
+        if (!CsSkip("glow")) DrawAnimatedSprite(spriteBatch, _chooseBackingSprite, 423, -17 + _backingSlideY, 1f);
 
         spriteBatch.End();
 
@@ -1293,7 +1299,12 @@ public partial class CharacterSelectScene : Scene
         DrawSelectorMain(spriteBatch);
 
         // 17. Nametag (original: midpoint 1008,100, scale 0.77, scrollFactor 0 — drawn last in HUD)
+        // Nametag: FlxSprite antialiasing (smooth 0.77 downscale) -> linear sampling
+        spriteBatch.End();
+        spriteBatch.Begin(samplerState: SamplerState.LinearClamp, blendState: BlendState.NonPremultiplied);
         DrawNametag(spriteBatch);
+        spriteBatch.End();
+        spriteBatch.Begin(samplerState: SamplerState.PointClamp, blendState: BlendState.NonPremultiplied);
 
         // Fade overlay
         if (_fadeAlpha > 0)
@@ -1303,6 +1314,33 @@ public partial class CharacterSelectScene : Scene
         DrawUnlockOverlay(spriteBatch);
 
         }
+
+    /// <summary>
+    /// flixel-animate FunkinSprite with applyStageMatrix (STI translate only, a = d = 1): screen position =
+    /// x - scroll*sf + STI.t + bounds.min; the timeline is drawn translate(-bounds.min) and scaled about
+    /// origin = bounds size / 2 (whole-timeline bounds, Timeline._bounds). Returns false when not applicable.
+    /// FNF_CS_OLDATLAS=1 = previous placement (debug).
+    /// </summary>
+    private bool DrawStageAtlas(SpriteBatch sb, AnimatedSprite spr, SpriteSheet sh, float x, float y, float sx, float sy)
+    {
+        if (spr == null || sh == null || _csOldAtlas) return false;
+        if (sh.GetTimelineBounds(spr.ResolvedAnimName) is not { } tb) return false;
+        var t = sh.StageOffset;
+        spr.UseTimelineAnchoring = true;
+        spr.Position = new Vector2(x + t.X + tb.X + tb.W * 0.5f * (1f - sx), y + t.Y + tb.Y + tb.H * 0.5f * (1f - sy));
+        spr.Scale = new Vector2(sx, sy);
+        if (_csLog && (_csLogN++ % 240) == 0) Console.WriteLine($"[CSLOG] atlas anim={spr.ResolvedAnimName} tb={tb} sti={t} pos={spr.Position} scale={sx},{sy}");
+        spr.Draw(sb);
+        return true;
+    }
+    // Assets.LoadTexture caches: premultiply each cached texture only once (a second visit darkened the alpha edges)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Texture2D, object> _premulDone = new();
+    private static void PremulOnce(Texture2D t) { if (t == null || _premulDone.TryGetValue(t, out _)) return; SpriteSheet.PremultiplyAlpha(t); _premulDone.Add(t, new object()); }
+    private static readonly string _csSkip = Environment.GetEnvironmentVariable("FNF_CS_SKIP") ?? "";   // dev: comma list fg,light,bar,glow
+    private static bool CsSkip(string layer) => _csSkip.Length > 0 && ("," + _csSkip + ",").Contains("," + layer + ",");
+    private static readonly bool _csOldAtlas = Environment.GetEnvironmentVariable("FNF_CS_OLDATLAS") == "1";
+    private static readonly bool _csLog = Environment.GetEnvironmentVariable("FNF_CSLOG") == "1";
+    private int _csLogN;
 
     private void DrawAnimatedSprite(SpriteBatch sb, AnimatedSprite sprite, float x, float y, float scale)
     {

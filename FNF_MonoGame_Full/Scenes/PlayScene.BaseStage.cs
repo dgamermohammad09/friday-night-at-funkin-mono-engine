@@ -82,6 +82,14 @@ public partial class PlayScene
                 SortStaticProps();
             }
         }
+        else if (obj is LuaText lt)
+        {
+            // HScript game.add(new FlxText(...)): drawn with the Lua texts (screen space)
+            if (string.IsNullOrEmpty(lt.Tag)) lt.Tag = "__hxtext" + _luaTexts.Count;
+            LuaText.FaceResolver = LoadLuaFace;
+            _luaTexts[lt.Tag] = lt;
+            AddLuaText(lt.Tag);
+        }
         else
         {
             Console.WriteLine($"[BASESTAGE] Add: unsupported object type {obj?.GetType()?.Name}");
@@ -102,7 +110,19 @@ public partial class PlayScene
     }
 
     public void Remove(object obj, bool splice = true) => RemoveStageObject(obj);
-    public void AddBehindBF(object obj) => AddStageObject(obj);
+    public void AddBehindBF(object obj) => AddBehindGroup(obj, "boyfriendGroup");
+    public void AddBehindGF(object obj) => AddBehindGroup(obj, "gfGroup");
+    public void AddBehindDad(object obj) => AddBehindGroup(obj, "dadGroup");
+    /// <summary>PlayState.addBehindGF/BF/Dad: insert(members.indexOf(group), obj) (Psych order); other songs: plain add.</summary>
+    private void AddBehindGroup(object obj, string group)
+    {
+        AddStageObject(obj);
+        if (!PsychOrderActive || obj is not StaticStageProp) return;
+        int i = PsychMembers.IndexOf(group);
+        if (i < 0) i = PsychLowestCharGroupIndex();
+        PsychInsert(PsychMembers, i, obj);
+        PsychOrderApply();
+    }
 
     public void InsertStageObject(int position, object obj)
     {
@@ -416,7 +436,10 @@ public partial class PlayScene
         foreach (var stage in _stages)
             stage.UpdatePost(elapsed);
         CallOnLuas("onUpdatePost", elapsed);
+        if (_updTrace && ++_updTraceN % 60 == 0) Console.WriteLine($"[UPDTRACE] post n={_updTraceN} dt={elapsed:F4} pos={_conductor?.SongPosition:F2} vid={(_vid != null)} endHeld={_psyEndHeld} force={_forceEndSong}");
     }
+    private static readonly bool _updTrace = Environment.GetEnvironmentVariable("FNF_UPDTRACE") == "1";
+    private int _updTraceN, _updTraceU;
 
     public void DispatchCountdownTick(Gameplay.Countdown countdown, int num)
     {
@@ -571,6 +594,11 @@ public partial class PlayScene
         BlazinNoteHit(note, true); // pico-blazin / darnell-blazin / phillyBlazin onNoteHit
         AbotReactToNoteKind(note?.Kind); // nene/otis onNoteHit + onNoteMiss -> moveByNoteKind
         int psIdx = PsychNotes ? PsychNoteIndex(note) : 0;
+        if (PsychNotes && note != null && !note.isSustainNote)   // popUpScore: note.rating = daRating.name (runs before goodNoteHit)
+        {
+            string r = (_bzLastRating ?? "").ToUpperInvariant();
+            note.rating = r.StartsWith("SICK") ? "sick" : r.StartsWith("GOOD") ? "good" : r.StartsWith("BAD") ? "bad" : r.StartsWith("SHIT") ? "shit" : note.rating;
+        }
         if (PsychNotes) { CallOnLuas("goodNoteHitPre", psIdx, note?.Lane ?? 0, note?.NoteType ?? "", false); PsychScoreOnHit(note, _bzLastRating, _psBotHit); }
         foreach (var stage in _stages)
             stage.GoodNoteHit(note);

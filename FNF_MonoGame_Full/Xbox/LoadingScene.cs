@@ -48,7 +48,7 @@ public class LoadingScene : Scene
             _screen.LoadFonts(FontDirs());
         }
         _agreementDev = Environment.GetEnvironmentVariable("FNF_DEV_AGREEMENT") == "1";
-        _agreement = (_downloadPhase && StoreContentInstaller.IsStoreBuild && !ContentDownloader.AgreementAccepted) || _agreementDev;
+        _agreement = _agreementDev;   // Store build: the agreement is part of the GAME FILES screen (option 1) now
         if (_agreement)
         {
             if (_screen == null) { _screen = new PreloaderScreen(XboxGame.Instance.GraphicsDevice); _screen.LoadFonts(FontDirs()); }
@@ -148,7 +148,7 @@ public class LoadingScene : Scene
         if (_error != null)
         {
             // Store build: A / Enter retries the game data download.
-            if (_downloadPhase && StoreContentInstaller.IsStoreBuild)
+            if (_downloadPhase && GameFiles.IsEngineOnly)
             {
                 var pad = Microsoft.Xna.Framework.Input.GamePad.GetState(Microsoft.Xna.Framework.PlayerIndex.One);
                 var kb = Microsoft.Xna.Framework.Input.Keyboard.GetState();
@@ -173,7 +173,7 @@ public class LoadingScene : Scene
             if (_downloader.HasError)
             {
                 _downloadError = true;
-                if (StoreContentInstaller.IsStoreBuild) { _error = _downloader.ErrorMessage; return; }
+                if (GameFiles.IsEngineOnly) { _error = _downloader.ErrorMessage; return; }
                 _error = _downloader.ErrorMessage + "\n\nNo game content found. Upload the Content folder to LocalState\\Content"
                     + " (Device Portal > File explorer, or upload_content_to_xbox.ps1) - see README_XBOX_PORT.md.";
                 return;
@@ -203,7 +203,9 @@ public class LoadingScene : Scene
                     break;
 
                 case 4:
-                    Assets.LoadCommonAssets(); // vcr + the 5by7 named fonts (Freeplay BF card BGScrollingText rows, capsule text) - only vcr was loaded on UWP
+                    // vcr + the 5by7 named fonts (Freeplay BF card BGScrollingText rows, capsule text) - only vcr was loaded on UWP
+                    try { Assets.LoadCommonAssets(); }
+                    catch (Exception ex) when (GameFiles.NeedsSetup) { Console.WriteLine("[GAMEFILES] common assets before the game files: " + ex.Message); }
                     break;
 
                 case 5:
@@ -221,7 +223,8 @@ public class LoadingScene : Scene
                 default:
                     // wait for the preloader display to fade out (FADE_TIME) after a first-start download
                     if (_screen != null && _fadeStart >= 0f && _screen.Elapsed - _fadeStart < PreloaderScreen.FadeTime) return;
-                    Game.Scenes.ChangeScene(XboxDevHooks.StartScene() ?? StartupNoticeScene.Gate(new TitleScene()));
+                    // Store build without the game files yet: GAME FILES setup screen first (restarts the app when installed)
+                    Game.Scenes.ChangeScene(XboxDevHooks.StartScene() ?? (GameFiles.NeedsSetup ? new GameFilesScene() : StartupNoticeScene.Gate(new TitleScene())));
                     break;
             }
         }
@@ -263,8 +266,8 @@ public class LoadingScene : Scene
         var v = new PreloaderView { Alpha = 1f, Progress = _downloader?.Progress ?? 0f };
         if (_error != null)
         {
-            v.Title = StoreContentInstaller.IsStoreBuild ? "Download failed" : "No game content";
-            v.StepLine = StoreContentInstaller.IsStoreBuild ? "Press A to try again" : null;
+            v.Title = GameFiles.IsEngineOnly ? "Download failed" : "No game content";
+            v.StepLine = GameFiles.IsEngineOnly ? "Press A to try again" : null;
             v.Status = _error;
             return v;
         }
@@ -285,7 +288,7 @@ public class LoadingScene : Scene
 
     private const int StepCount = 6;
 
-    /// <summary>Installer status text -> preloader step (StoreContentInstaller / ContentDownloader messages).</summary>
+    /// <summary>Installer status text -> preloader step (ContentDownloader messages).</summary>
     private static (string, int) Phase(string s)
     {
         if (s.StartsWith("Downloading extra")) return ("Downloading extra files", 4);

@@ -7,6 +7,9 @@ namespace FNF_MonoGame.Scenes;
 /// shader (Engine/PsychEngine/RuntimeShader.cs); PtEndLightFx restores the world batch.</summary>
 public partial class PlayScene
 {
+    /// <summary>PlayState.createRuntimeShader (HScript `game.createRuntimeShader('OverlayShader')`, VS Impostor polus).</summary>
+    public object createRuntimeShader(string shaderName) => ShaderFunctions.NewInstance(shaderName);
+
     private bool PsyRuntimeShaderBegin(SpriteBatch sb, StaticStageProp prop)
     {
         if (prop == null || ShaderFunctions.SpriteShaders.Count == 0 || IsHudCamera(prop.Camera)) return false;

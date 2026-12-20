@@ -48,6 +48,7 @@ public partial class PlayScene
         if (c.BPM > 0) _psoStepMs = 15000.0 / c.BPM;
         Console.WriteLine($"[PSO] chart {path}: {c.Notes.Count} notes, speed {c.Speed}, bpm {c.BPM}");
         PsoApplyRoomStage();
+        PsoApplyModifiers();
     }
 
     private void PsoOnLoaded()
@@ -61,7 +62,7 @@ public partial class PlayScene
         _psoRemoteBf = !bf && remotePresent;     // the boyfriend strumline shows the remote player's real hits
         _noteField.OpponentHuman = _mpOppHuman || _psoRemoteOpp;
         _noteField.RemotePlayer = _psoRemoteBf;
-        if (!bf || (MpBotDev && bf)) _botplay = true;    // dad side: the boyfriend strumline is the remote player's (no local input)
+        if (!bf || (PsoBot && bf)) _botplay = true;    // dad side: the boyfriend strumline is the remote player's (no local input)
         _psoSkin[0] = PsychOnline.SkinName(PsychOnline.FirstOnSide(true).p); _psoSkin[1] = PsychOnline.SkinName(PsychOnline.FirstOnSide(false).p);
         foreach (var n in _chart.Notes) { if (n.IsPlayerNote) _mp[0].Total++; else _mp[1].Total++; }
         var p1 = PsychOnline.FirstOnSide(true); var p2 = PsychOnline.FirstOnSide(false);
@@ -105,7 +106,7 @@ public partial class PlayScene
     {
         if (!_mpPso || timeSec < 0) return;
         if (!PsychOnline.PlaysAsBF) return;               // our boyfriend strumline is the remote player's
-        if (botplayHit && !MpBotDev) return;
+        if (botplayHit && !PsoBot) return;
         PsoSendHit(timeSec, lane, susSec, rating, score, true);
     }
 
@@ -203,7 +204,7 @@ public partial class PlayScene
         for (int i = _psoHolds.Count - 1; i >= 0; i--)
         {
             var h = _psoHolds[i];
-            bool held = Input.NoteHeld[h.Lane] || (MpBotDev);
+            bool held = Input.NoteHeld[h.Lane] || PsoBot;
             while (h.Next <= h.N)
             {
                 double t = Math.Round(h.T0 + _psoStepMs * h.Next, 3);

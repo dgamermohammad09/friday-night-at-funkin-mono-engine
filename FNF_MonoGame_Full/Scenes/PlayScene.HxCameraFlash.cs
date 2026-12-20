@@ -23,6 +23,36 @@ namespace FNF_MonoGame.Engine.PsychEngine
         public float scaleY => Zoom;
         public float initialZoom => 1f;
 
+        /// <summary>FlxCamera.scroll: camGame = the port's camera scroll (PlayScene.PsychCamScrollX/Y); camHUD/camOther
+        /// never scroll in Psych (0,0). getProperty('camGame.scroll.x') returned nil before (Golden Apple Camera Follow.lua).</summary>
+        /// <summary>FlxCamera.filters / setFilters([new ShaderFilter(shader)]) (WeekEnd 1 streets.lua rain). Only camGame
+        /// filters are drawn: the world pass goes to an offscreen target and is composited through the first ShaderFilter's
+        /// runtime shader (PlayScene.PhillyStreets.cs Begin/EndRainWorldPass).</summary>
+        public object filters { get; set; }
+        public void setFilters(object f) { filters = f; }
+        public FNF_MonoGame.Engine.PsychEngine.RuntimeShader FilterShader()
+        {
+            foreach (var it in HxUtil.ArrayItems(filters))
+                if (it is HxShaderFilter sf && sf.shader is FNF_MonoGame.Engine.PsychEngine.RuntimeShader rs && rs.Effect != null) return rs;
+            return null;
+        }
+        // FlxCamera.viewLeft/Top/Right/Bottom = scroll + viewMargin (width * (1 - 1/zoom) / 2)
+        public float viewLeft => scroll.x + Width * (1f - 1f / Zoom) / 2f;
+        public float viewTop => scroll.y + Height * (1f - 1f / Zoom) / 2f;
+        public float viewWidth => Width / Zoom;
+        public float viewHeight => Height / Zoom;
+        public float viewRight => viewLeft + viewWidth;
+        public float viewBottom => viewTop + viewHeight;
+        public float viewX => viewLeft;
+        public float viewY => viewTop;
+
+        private HxPoint _scrollPt;
+        public HxPoint scroll => _scrollPt ??= new HxPoint(
+            () => this == GameCam && MusicBeatState.GetTargetInstance() is PlayScene ps ? ps.PsychCamScrollX : 0f,
+            v => { if (this == GameCam && MusicBeatState.GetTargetInstance() is PlayScene ps) ps.PsychCamScrollX = v; },
+            () => this == GameCam && MusicBeatState.GetTargetInstance() is PlayScene ps ? ps.PsychCamScrollY : 0f,
+            v => { if (this == GameCam && MusicBeatState.GetTargetInstance() is PlayScene ps) ps.PsychCamScrollY = v; });
+
         /// <summary>FlxCamera.updateFlashSpritePosition + set_angle (called from Update every frame).</summary>
         internal void UpdateFlashSprite()
         {
@@ -97,10 +127,16 @@ namespace FNF_MonoGame.Scenes
     public static class HxFlxMath
     {
         public static double lerp(double a, double b, double ratio) => a + ratio * (b - a);
-        public static double bound(double value, double? min = null, double? max = null)
+        // Iris passes Haxe Ints as Int32 and never fills optional args: object params + explicit arities
+        // (abot-speaker.lua FlxMath.bound((animFrame - 1), 0, animLength) threw 'Int32 -> Nullable<Double>').
+        private static double? OptD(object o) => o == null ? null : Convert.ToDouble(o, System.Globalization.CultureInfo.InvariantCulture);
+        public static double bound(double value) => value;
+        public static double bound(double value, object min) => bound(value, min, null);
+        public static double bound(double value, object min, object max)
         {
-            double lower = min.HasValue && value < min.Value ? min.Value : value;
-            return max.HasValue && lower > max.Value ? max.Value : lower;
+            double? mn = OptD(min), mx = OptD(max);
+            double lower = mn.HasValue && value < mn.Value ? mn.Value : value;
+            return mx.HasValue && lower > mx.Value ? mx.Value : lower;
         }
         public static double roundDecimal(double value, int precision)
         {
@@ -109,7 +145,7 @@ namespace FNF_MonoGame.Scenes
         }
         public static double remapToRange(double value, double start1, double stop1, double start2, double stop2)
             => start2 + (value - start1) * ((stop2 - start2) / (stop1 - start1));
-        public static bool inBounds(double value, double? min, double? max) => (!min.HasValue || value >= min) && (!max.HasValue || value <= max);
+        public static bool inBounds(double value, object min, object max) { double? mn = OptD(min), mx = OptD(max); return (!mn.HasValue || value >= mn) && (!mx.HasValue || value <= mx); }
         public static int signOf(double f) => f < 0 ? -1 : 1;
         public static int maxInt(int a, int b) => Math.Max(a, b);
         public static int minInt(int a, int b) => Math.Min(a, b);

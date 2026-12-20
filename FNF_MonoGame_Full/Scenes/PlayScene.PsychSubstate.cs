@@ -13,6 +13,7 @@ public partial class PlayScene
         if (!pauseGame || _psySubPaused) return;
         _psySubPaused = true;
         Audio?.PauseMusic();
+        LuaTweenManager.SetAllPaused(true);
     }
 
     internal void PsychCustomSubstateClosed()
@@ -20,6 +21,7 @@ public partial class PlayScene
         if (!_psySubPaused) return;
         _psySubPaused = false;
         Audio?.ResumeMusic();
+        LuaTweenManager.SetAllPaused(false);
         CallOnScripts("onResume");
     }
 }

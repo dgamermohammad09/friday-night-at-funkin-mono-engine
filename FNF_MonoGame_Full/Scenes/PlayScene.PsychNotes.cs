@@ -118,7 +118,7 @@ public partial class PlayScene
             {
                 tr.Next++;
                 string type = tr.Src?.NoteType ?? "";
-                int idx = PsychGroupIndexOfPiece(tr.Src, tr.Next - 1);
+                int idx = PsychGroupIndexEnsure(() => PsychGroupIndexOfPiece(tr.Src, tr.Next - 1));
                 if (tr.Player) { CallOnLuas("goodNoteHitPre", idx, tr.Lane, type, true); CallOnLuas("goodNoteHit", idx, tr.Lane, type, true); }
                 else if (!(tr.Src?.IgnoreNote ?? false)) { CallOnLuas("opponentNoteHitPre", idx, tr.Lane, type, true); CallOnLuas("opponentNoteHit", idx, tr.Lane, type, true); }
             }

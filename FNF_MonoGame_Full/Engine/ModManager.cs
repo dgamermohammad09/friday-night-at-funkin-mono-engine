@@ -488,9 +488,22 @@ public class ModManager
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        // Psych Mods.updateModList: a mod folder that is in no list yet (dropped into mods/ by hand) starts ENABLED.
+        // mods_order.txt lists every mod the menu has seen, so only folders missing from it are new.
+        HashSet<string> known = null;
+        string orderPath = Path.Combine(ModsRoot, "mods_order.txt");
+        if (global::FNF_MonoGame.Engine.FsCI.FileExists(orderPath))
+            known = global::FNF_MonoGame.Engine.FsCI.ReadAllLines(orderPath).Select(l => l.Trim())
+                .Where(l => l.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool added = false;
         foreach (var mod in AllMods)
-            mod.Enabled = enabledIds.Contains(mod.Id);
+        {
+            bool isNew = known != null && !known.Contains(mod.Id) && !enabledIds.Contains(mod.Id);
+            mod.Enabled = isNew || enabledIds.Contains(mod.Id);
+            if (isNew) { added = true; Console.WriteLine($"[MODS] new mod enabled: {mod.Id}"); }
+        }
         RebuildEnabled();
+        if (added) SaveEnabledList();
     }
 }
 
